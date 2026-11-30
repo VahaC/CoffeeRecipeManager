@@ -1,6 +1,7 @@
 """Config flow for Coffee Recipe Manager."""
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from typing import Any
@@ -12,32 +13,40 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, callback, valid_entity_id
 from homeassistant.helpers import selector
 
 from .const import (
     CONF_AUXILIARY_SWITCHES,
     CONF_DRINK_OPTIONS,
+    CONF_FAULT_ACTION,
     CONF_FAULT_SENSORS,
     CONF_MACHINE_DOUBLE_SWITCH,
     CONF_MACHINE_DRINK_SELECT,
     CONF_MACHINE_START_SWITCH,
+    CONF_MAX_FAULT_RETRIES,
     CONF_MAX_FAULT_WAIT,
     CONF_NOTIFY_SERVICE,
     CONF_RECIPES_FILE,
     DEFAULT_AUXILIARY_SWITCHES,
     DEFAULT_DRINK_SELECT,
+    DEFAULT_FAULT_ACTION,
     DEFAULT_FAULT_SENSORS,
+    DEFAULT_MAX_FAULT_RETRIES,
     DEFAULT_MAX_FAULT_WAIT,
     DEFAULT_RECIPES_FILE,
     DEFAULT_START_SWITCH,
     DEFAULT_STEP_TIMEOUT,
     DOMAIN,
     DRINK_OPTIONS,
+    FAULT_ACTIONS,
+    MAX_AUX_SWITCHES,
+    MAX_FAULT_RETRIES,
     MAX_STEP_TIMEOUT,
     MAX_SWITCH_COUNT,
     MIN_STEP_TIMEOUT,
 )
+from .formatting import format_step, switch_display_name
 from .storage import RecipeFileError, RecipeStorage, recipe_key_from_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,8 +55,33 @@ DOCS_URL = "https://github.com/VahaC/CoffeeRecipeManager"
 
 MAX_FAULT_WAIT_MINUTES = 1440  # upper bound of the "max fault wait" field
 
+NOTIFY_NONE = "none"
+
 # Entity ids the runtime cannot work without; checked for existence.
 _REQUIRED_ENTITY_KEYS = (CONF_MACHINE_DRINK_SELECT, CONF_MACHINE_START_SWITCH)
+
+# Actions of the recipe steps overview form.
+STEPS_ACTION_SAVE = "save"
+STEPS_ACTION_ADD = "add"
+STEPS_ACTION_EDIT = "edit"
+STEPS_ACTION_DELETE = "delete"
+STEPS_ACTION_MOVE_UP = "move_up"
+STEPS_ACTION_MOVE_DOWN = "move_down"
+STEPS_ACTIONS = [
+    STEPS_ACTION_SAVE,
+    STEPS_ACTION_ADD,
+    STEPS_ACTION_EDIT,
+    STEPS_ACTION_DELETE,
+    STEPS_ACTION_MOVE_UP,
+    STEPS_ACTION_MOVE_DOWN,
+]
+# Actions that apply to the step picked in the "step" field.
+_STEP_TARGET_ACTIONS = (
+    STEPS_ACTION_EDIT,
+    STEPS_ACTION_DELETE,
+    STEPS_ACTION_MOVE_UP,
+    STEPS_ACTION_MOVE_DOWN,
+)
 
 
 # ----------------------------------------------------------------------
@@ -85,6 +119,67 @@ def _max_fault_wait_selector() -> selector.NumberSelector:
     )
 
 
+def _fault_action_selector() -> selector.SelectSelector:
+    """Choice of what to do when a fault interrupts a running action."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=list(FAULT_ACTIONS),
+            mode=selector.SelectSelectorMode.LIST,
+            translation_key=CONF_FAULT_ACTION,
+        )
+    )
+
+
+def _max_fault_retries_selector() -> selector.NumberSelector:
+    """Number field for the repeats of one action after faults (0 = unlimited)."""
+    return selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=0,
+            max=MAX_FAULT_RETRIES,
+            step=1,
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    )
+
+
+def _notify_selector(hass: HomeAssistant) -> selector.SelectSelector:
+    """Dropdown of the registered notify services; any other service may be typed."""
+    services = sorted(hass.services.async_services().get("notify", {}))
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[NOTIFY_NONE] + [f"notify.{service}" for service in services],
+            custom_value=True,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
+def _normalise_notify_service(value: Any) -> str | None:
+    """Return "none" or a "<domain>.<service>" name, or None when malformed.
+
+    The service does not have to exist yet: it may be registered later.
+    """
+    text = str(value or "").strip().lower()
+    if not text or text == NOTIFY_NONE:
+        return NOTIFY_NONE
+    if valid_entity_id(text):  # same <domain>.<name> shape as a service name
+        return text
+    return None
+
+
+def _fault_policy(user_input: dict[str, Any]) -> dict[str, Any]:
+    """Return the fault action and retry limit from a submitted form."""
+    action = user_input.get(CONF_FAULT_ACTION) or DEFAULT_FAULT_ACTION
+    if action not in FAULT_ACTIONS:
+        action = DEFAULT_FAULT_ACTION
+    return {
+        CONF_FAULT_ACTION: action,
+        CONF_MAX_FAULT_RETRIES: int(
+            user_input.get(CONF_MAX_FAULT_RETRIES, DEFAULT_MAX_FAULT_RETRIES)
+        ),
+    }
+
+
 def _missing_entities(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
     """Return form errors for required entities that do not exist."""
     errors: dict[str, str] = {}
@@ -93,6 +188,12 @@ def _missing_entities(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[s
         if not entity_id or hass.states.get(entity_id) is None:
             errors[key] = "entity_not_found"
     return errors
+
+
+def _check_aux_switches(user_input: dict[str, Any], errors: dict[str, str]) -> None:
+    """Add an error when more auxiliary switches are picked than the step form can show."""
+    if len(user_input.get(CONF_AUXILIARY_SWITCHES) or []) > MAX_AUX_SWITCHES:
+        errors[CONF_AUXILIARY_SWITCHES] = "too_many_switches"
 
 
 def _is_valid_recipes_file(name: str) -> bool:
@@ -106,6 +207,27 @@ def _is_valid_recipes_file(name: str) -> bool:
         if lower.endswith(ext) and len(name) > len(ext):
             return True
     return False
+
+
+def _step_switch_counts(step: dict[str, Any]) -> dict[str, int]:
+    """Return {switch: count} of a step; legacy switch / switches count as 1.
+
+    Mirrors the executor: switch_counts wins over switches, which wins over switch.
+    """
+    switch_counts = step.get("switch_counts")
+    if switch_counts:
+        return {
+            str(entity_id): int(count)
+            for entity_id, count in switch_counts.items()
+            if count and int(count) > 0
+        }
+    raw = step.get("switches")
+    if raw:
+        entities = [raw] if isinstance(raw, str) else list(raw)
+        return {str(entity_id): 1 for entity_id in entities if entity_id}
+    if step.get("switch"):
+        return {str(step["switch"]): 1}
+    return {}
 
 
 class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -128,6 +250,7 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             errors = _missing_entities(self.hass, user_input)
+            _check_aux_switches(user_input, errors)
             if not errors:
                 self._data = dict(user_input)
                 self._data.setdefault(CONF_AUXILIARY_SWITCHES, [])
@@ -163,7 +286,10 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=schema,
             errors=errors,
-            description_placeholders={"docs_url": DOCS_URL},
+            description_placeholders={
+                "docs_url": DOCS_URL,
+                "max_switches": str(MAX_AUX_SWITCHES),
+            },
         )
 
     async def async_step_drinks(
@@ -196,12 +322,13 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_faults(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Step 3: Fault sensors and how long to wait for a fault to clear."""
+        """Step 3: Fault sensors and what to do when a fault interrupts a recipe."""
         if user_input is not None:
             self._data[CONF_FAULT_SENSORS] = user_input.get(CONF_FAULT_SENSORS) or []
             self._data[CONF_MAX_FAULT_WAIT] = int(
                 user_input.get(CONF_MAX_FAULT_WAIT, DEFAULT_MAX_FAULT_WAIT)
             )
+            self._data.update(_fault_policy(user_input))
             return await self.async_step_notify()
 
         schema = vol.Schema({
@@ -218,6 +345,14 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_MAX_FAULT_WAIT,
                 default=DEFAULT_MAX_FAULT_WAIT,
             ): _max_fault_wait_selector(),
+            vol.Required(
+                CONF_FAULT_ACTION,
+                default=DEFAULT_FAULT_ACTION,
+            ): _fault_action_selector(),
+            vol.Required(
+                CONF_MAX_FAULT_RETRIES,
+                default=DEFAULT_MAX_FAULT_RETRIES,
+            ): _max_fault_retries_selector(),
         })
 
         return self.async_show_form(
@@ -233,12 +368,13 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             recipes_file = (user_input.get(CONF_RECIPES_FILE) or "").strip()
+            notify_service = _normalise_notify_service(user_input.get(CONF_NOTIFY_SERVICE))
+            if notify_service is None:
+                errors[CONF_NOTIFY_SERVICE] = "invalid_notify_service"
             if not _is_valid_recipes_file(recipes_file):
                 errors[CONF_RECIPES_FILE] = "invalid_recipes_file"
-            else:
-                self._data[CONF_NOTIFY_SERVICE] = (
-                    (user_input.get(CONF_NOTIFY_SERVICE) or "").strip() or "none"
-                )
+            if not errors:
+                self._data[CONF_NOTIFY_SERVICE] = notify_service
                 self._data[CONF_RECIPES_FILE] = recipes_file
                 return self.async_create_entry(
                     title="Coffee Recipe Manager",
@@ -248,8 +384,8 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = vol.Schema({
             vol.Optional(
                 CONF_NOTIFY_SERVICE,
-                default="none",
-            ): str,
+                default=NOTIFY_NONE,
+            ): _notify_selector(self.hass),
             vol.Required(
                 CONF_RECIPES_FILE,
                 default=DEFAULT_RECIPES_FILE,
@@ -277,6 +413,10 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
     Settings steps merge their fields into the existing options. Recipe steps
     write only to the recipes file and finish with the options unchanged, so
     the config entry is not reloaded (which would abort a running recipe).
+
+    Recipes are built in memory: recipe_add / recipe_edit collect the name,
+    then the recipe_steps overview adds, edits, deletes and reorders steps
+    (each one entered in recipe_step) until the user saves.
     """
 
     def __init__(self) -> None:
@@ -286,11 +426,16 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
         self._recipe_name: str = ""
         self._recipe_description: str = ""
         self._recipe_steps: list[dict] = []
-        self._step_prefill: list[dict] = []  # existing steps when editing
-        self._step_index: int = 0
+        # Index of the step open in recipe_step; None while a new step is appended.
+        self._editing_index: int | None = None
+        # Step preselected in the overview's "step" field.
+        self._selected_index: int = 0
         # Drinks used by the recipe being edited that are not in the configured
         # drink list (e.g. a recipe written by hand in YAML).
         self._extra_drinks: list[str] = []
+        # True while recipe_add is shown again to rename a new recipe whose key
+        # was taken at save time; its steps are kept.
+        self._keep_steps = False
 
     # ------------------------------------------------------------------
     # Helpers
@@ -329,23 +474,59 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
 
     def _reset_builder(self) -> None:
         self._recipe_steps = []
-        self._step_prefill = []
-        self._step_index = 0
+        self._editing_index = None
+        self._selected_index = 0
         self._extra_drinks = []
 
-    async def _save_current_recipe(self) -> ConfigFlowResult:
-        """Validate drinks then save the accumulated recipe."""
+    def _step_lines(self) -> list[str]:
+        return [
+            format_step(index, step, self.hass)
+            for index, step in enumerate(self._recipe_steps, 1)
+        ]
+
+    def _switch_layout(self, existing: dict[str, int]) -> tuple[list[str], list[str]]:
+        """Return (switches shown as count fields, switches kept but not shown).
+
+        The configured auxiliary switches come first, then the other switches
+        the step already uses. Fields past MAX_AUX_SWITCHES have no translated
+        label, so those switches are not shown and their counts stay unchanged.
+        """
+        configured = [
+            str(entity_id)
+            for entity_id in _current(
+                self._current_config(), CONF_AUXILIARY_SWITCHES, DEFAULT_AUXILIARY_SWITCHES
+            )
+        ]
+        combined = list(dict.fromkeys(configured + list(existing)))
+        return combined[:MAX_AUX_SWITCHES], combined[MAX_AUX_SWITCHES:]
+
+    async def _save_current_recipe(self) -> ConfigFlowResult | str:
+        """Validate and save the recipe being built.
+
+        Returns the flow result, or an error key to show on the overview form
+        for a problem the user can fix without losing the entered steps.
+        """
         storage = self._get_storage()
         key = self._edit_key or self._new_key
         if not key:
             return self.async_abort(reason="recipe_save_failed")
-        if self._edit_key is None and key in storage.recipes:
-            return self.async_abort(reason="recipe_exists")
+
+        # Pick up hand edits so the checks below see what is on disk.
+        await storage.async_refresh_if_changed()
+        if storage.load_error is not None:
+            return self.async_abort(reason="recipes_file_error")
+        if self._edit_key is None:
+            # The key was taken in the file meanwhile: ask for another name and
+            # keep the entered steps.
+            if key in storage.recipes:
+                return self._show_recipe_rename_form("recipe_exists")
+            if storage.has_key(key):
+                return self._show_recipe_rename_form("recipe_key_invalid_in_file")
 
         recipe = {
             "name": self._recipe_name,
             "description": self._recipe_description,
-            "steps": self._recipe_steps,
+            "steps": copy.deepcopy(self._recipe_steps),
         }
 
         # Validate drinks against the configured list plus drinks the edited
@@ -356,7 +537,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                 recipe, list(allowed) + self._extra_drinks
             )
             if invalid:
-                return self.async_abort(reason="invalid_drink_in_recipe")
+                return "invalid_drink_in_recipe"
 
         try:
             success = await storage.save_recipe(key, recipe)
@@ -364,7 +545,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             _LOGGER.error("Cannot save recipe '%s': %s", key, exc)
             return self.async_abort(reason="recipes_file_error")
         if not success:
-            return self.async_abort(reason="recipe_save_failed")
+            return "recipe_save_failed"
         return self._finish_unchanged()
 
     # ------------------------------------------------------------------
@@ -392,6 +573,10 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
 
         if user_input is not None:
             errors = _missing_entities(self.hass, user_input)
+            _check_aux_switches(user_input, errors)
+            notify_service = _normalise_notify_service(user_input.get(CONF_NOTIFY_SERVICE))
+            if notify_service is None:
+                errors[CONF_NOTIFY_SERVICE] = "invalid_notify_service"
             if not errors:
                 return self._finish_merged({
                     CONF_MACHINE_DRINK_SELECT: user_input[CONF_MACHINE_DRINK_SELECT],
@@ -405,9 +590,8 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                     CONF_MAX_FAULT_WAIT: int(
                         user_input.get(CONF_MAX_FAULT_WAIT, DEFAULT_MAX_FAULT_WAIT)
                     ),
-                    CONF_NOTIFY_SERVICE: (
-                        (user_input.get(CONF_NOTIFY_SERVICE) or "").strip() or "none"
-                    ),
+                    **_fault_policy(user_input),
+                    CONF_NOTIFY_SERVICE: notify_service,
                     CONF_AUXILIARY_SWITCHES: (
                         user_input.get(CONF_AUXILIARY_SWITCHES) or []
                     ),
@@ -428,7 +612,11 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             CONF_MAX_FAULT_WAIT: int(
                 _current(current, CONF_MAX_FAULT_WAIT, DEFAULT_MAX_FAULT_WAIT)
             ),
-            CONF_NOTIFY_SERVICE: _current(current, CONF_NOTIFY_SERVICE, "none"),
+            CONF_FAULT_ACTION: _current(current, CONF_FAULT_ACTION, DEFAULT_FAULT_ACTION),
+            CONF_MAX_FAULT_RETRIES: int(
+                _current(current, CONF_MAX_FAULT_RETRIES, DEFAULT_MAX_FAULT_RETRIES)
+            ),
+            CONF_NOTIFY_SERVICE: _current(current, CONF_NOTIFY_SERVICE, NOTIFY_NONE),
             CONF_AUXILIARY_SWITCHES: _current(
                 current, CONF_AUXILIARY_SWITCHES, DEFAULT_AUXILIARY_SWITCHES
             ),
@@ -450,7 +638,13 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             vol.Required(
                 CONF_MAX_FAULT_WAIT, default=DEFAULT_MAX_FAULT_WAIT
             ): _max_fault_wait_selector(),
-            vol.Optional(CONF_NOTIFY_SERVICE): str,
+            vol.Required(
+                CONF_FAULT_ACTION, default=DEFAULT_FAULT_ACTION
+            ): _fault_action_selector(),
+            vol.Required(
+                CONF_MAX_FAULT_RETRIES, default=DEFAULT_MAX_FAULT_RETRIES
+            ): _max_fault_retries_selector(),
+            vol.Optional(CONF_NOTIFY_SERVICE): _notify_selector(self.hass),
             vol.Optional(CONF_AUXILIARY_SWITCHES): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="switch", multiple=True)
             ),
@@ -461,6 +655,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             step_id="machine_settings",
             data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
+            description_placeholders={"max_switches": str(MAX_AUX_SWITCHES)},
         )
 
     async def async_step_machine_drinks(
@@ -502,62 +697,196 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
     async def async_step_recipes_menu(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Recipe sub-menu: add / edit / delete."""
+        """Recipe sub-menu: add / edit / delete.
+
+        The recipes file is checked first, so a broken file is reported before
+        the user types a whole recipe, and hand edits show up in the lists.
+        """
+        storage = self._get_storage()
+        await storage.async_refresh_if_changed()
+        if storage.load_error is not None:
+            return self.async_abort(reason="recipes_file_error")
         return self.async_show_menu(
             step_id="recipes_menu",
             menu_options=["recipe_add", "recipe_edit_select", "recipe_delete_select"],
         )
 
     # ------------------------------------------------------------------
-    # Add recipe — step 1: name + description
+    # Add recipe: name + description, then the first step
     # ------------------------------------------------------------------
 
     async def async_step_recipe_add(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Add recipe: collect name and description."""
+        """Add recipe: collect name and description.
+
+        Also shown again from the steps overview when the new recipe's key was
+        taken in the file meanwhile; the entered steps are kept then.
+        """
         errors: dict[str, str] = {}
 
-        if user_input is not None:
+        if user_input is None:
+            # Opened from the menu: a fresh recipe.
+            self._keep_steps = False
+        else:
+            storage = self._get_storage()
             name = (user_input.get("name") or "").strip()
             key = recipe_key_from_name(name) if name else ""
             if not key:
                 errors["name"] = "invalid_recipe_name"
-            elif key in self._get_storage().recipes:
+            elif key in storage.recipes:
                 errors["name"] = "recipe_exists"
+            elif storage.has_key(key):
+                errors["name"] = "recipe_key_invalid_in_file"
             else:
                 self._recipe_name = name
                 self._recipe_description = user_input.get("description") or ""
-                self._reset_builder()
                 self._edit_key = None
                 self._new_key = key
+                if self._keep_steps and self._recipe_steps:
+                    self._keep_steps = False
+                    self._editing_index = None
+                    return await self.async_step_recipe_steps()
+                self._keep_steps = False
+                self._reset_builder()
                 return await self.async_step_recipe_step()
 
+        return self._show_recipe_add_form(user_input, errors)
+
+    def _show_recipe_rename_form(self, error: str) -> ConfigFlowResult:
+        """Show recipe_add again for a new recipe whose key is now taken.
+
+        The name and description are prefilled and the entered steps are kept;
+        after a free name is accepted the steps overview opens again.
+        """
+        self._keep_steps = True
+        return self._show_recipe_add_form(
+            {"name": self._recipe_name, "description": self._recipe_description},
+            {"name": error},
+        )
+
+    def _show_recipe_add_form(
+        self, user_input: dict[str, Any] | None, errors: dict[str, str]
+    ) -> ConfigFlowResult:
+        """Show the recipe_add form, prefilled with user_input when given."""
         schema = vol.Schema({
             vol.Required("name"): selector.TextSelector(),
             vol.Optional("description"): selector.TextSelector(),
         })
         if user_input is not None:
             schema = self.add_suggested_values_to_schema(schema, user_input)
+        key_placeholder = ""
+        if user_input is not None:
+            key_placeholder = recipe_key_from_name((user_input.get("name") or "").strip())
         return self.async_show_form(
-            step_id="recipe_add", data_schema=schema, errors=errors
+            step_id="recipe_add",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"recipe_key": key_placeholder},
         )
 
     # ------------------------------------------------------------------
-    # Shared step builder (add + edit reuse this)
+    # Steps overview (add + edit)
+    # ------------------------------------------------------------------
+
+    async def async_step_recipe_steps(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """List the steps; add, edit, delete, reorder them or save the recipe."""
+        errors: dict[str, str] = {}
+        steps = self._recipe_steps
+
+        if user_input is not None:
+            action = user_input.get("action") or STEPS_ACTION_SAVE
+            index: int | None = None
+            if action in _STEP_TARGET_ACTIONS:
+                try:
+                    index = int(user_input.get("step", ""))
+                except (TypeError, ValueError):
+                    index = None
+                if index is None or not 0 <= index < len(steps):
+                    errors["step"] = "recipe_step_required"
+                    action = ""
+
+            if action == STEPS_ACTION_SAVE:
+                if not steps:
+                    errors["base"] = "recipe_no_steps"
+                else:
+                    result = await self._save_current_recipe()
+                    if not isinstance(result, str):
+                        return result
+                    errors["base"] = result
+            elif action == STEPS_ACTION_ADD:
+                self._editing_index = None
+                return await self.async_step_recipe_step()
+            elif index is not None:
+                if action == STEPS_ACTION_EDIT:
+                    self._editing_index = index
+                    self._selected_index = index
+                    return await self.async_step_recipe_step()
+                if action == STEPS_ACTION_DELETE:
+                    del steps[index]
+                    self._selected_index = max(min(index, len(steps) - 1), 0)
+                elif action == STEPS_ACTION_MOVE_UP:
+                    target = max(index - 1, 0)
+                    steps[index], steps[target] = steps[target], steps[index]
+                    self._selected_index = target
+                elif action == STEPS_ACTION_MOVE_DOWN:
+                    target = min(index + 1, len(steps) - 1)
+                    steps[index], steps[target] = steps[target], steps[index]
+                    self._selected_index = target
+
+        lines = self._step_lines()
+        actions = list(STEPS_ACTIONS) if steps else [STEPS_ACTION_SAVE, STEPS_ACTION_ADD]
+        schema_dict: dict = {
+            vol.Required("action", default=STEPS_ACTION_SAVE): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=actions,
+                    mode=selector.SelectSelectorMode.LIST,
+                    translation_key="recipe_steps_action",
+                )
+            ),
+        }
+        if steps:
+            selected = min(max(self._selected_index, 0), len(steps) - 1)
+            schema_dict[vol.Optional("step", default=str(selected))] = (
+                selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value=str(i), label=line)
+                            for i, line in enumerate(lines)
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            )
+
+        return self.async_show_form(
+            step_id="recipe_steps",
+            data_schema=vol.Schema(schema_dict),
+            errors=errors,
+            description_placeholders={
+                "recipe_name": self._recipe_name,
+                "recipe_key": self._edit_key or self._new_key or "",
+                "steps":"\n".join(lines) if lines else "—",
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # One step (new or edited)
     # ------------------------------------------------------------------
 
     async def async_step_recipe_step(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect one step, optionally loop for more."""
+        """Enter one step; returns to the overview (or loops for a new step)."""
         errors: dict[str, str] = {}
-
-        # Resolved auxiliary switch list for this machine config
-        current_config = self._current_config()
-        aux_switches: list[str] = list(
-            _current(current_config, CONF_AUXILIARY_SWITCHES, DEFAULT_AUXILIARY_SWITCHES)
-        )
+        editing = self._editing_index
+        if editing is not None and not 0 <= editing < len(self._recipe_steps):
+            editing = self._editing_index = None
+        prefill: dict = self._recipe_steps[editing] if editing is not None else {}
+        existing_counts = _step_switch_counts(prefill)
+        shown, hidden = self._switch_layout(existing_counts)
 
         if user_input is not None:
             raw_drink = user_input.get("drink", "none")
@@ -565,15 +894,18 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             double = bool(user_input.get("double", False))
             timeout = int(user_input.get("timeout", DEFAULT_STEP_TIMEOUT))
 
-            # Collect per-switch counts
-            switch_counts: dict[str, int] = {}
-            for i, entity_id in enumerate(aux_switches):
+            counts: dict[str, int] = {}
+            for i, entity_id in enumerate(shown):
                 raw = user_input.get(f"switch_count_{i}", 0)
-                count = int(raw) if raw else 0
-                if count > 0:
-                    switch_counts[entity_id] = count
+                counts[entity_id] = int(raw) if raw else 0
+            for entity_id in hidden:
+                counts[entity_id] = existing_counts.get(entity_id, 0)
+            # Keep the step's own switch order, then the newly set switches.
+            switch_counts: dict[str, int] = {}
+            for entity_id in list(existing_counts) + shown:
+                if counts.get(entity_id, 0) > 0 and entity_id not in switch_counts:
+                    switch_counts[entity_id] = counts[entity_id]
 
-            # At least one action required
             if not drink and not switch_counts:
                 errors["drink"] = "step_no_action"
             else:
@@ -583,21 +915,18 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                     step["double"] = double
                 if switch_counts:
                     step["switch_counts"] = switch_counts
-                self._recipe_steps.append(step)
-                self._step_index += 1
-                if user_input.get("add_another", False):
-                    return await self.async_step_recipe_step()
-                return await self._save_current_recipe()
+                if editing is not None:
+                    self._recipe_steps[editing] = step
+                    self._selected_index = editing
+                else:
+                    self._recipe_steps.append(step)
+                    self._selected_index = len(self._recipe_steps) - 1
+                    if user_input.get("add_another", False):
+                        return await self.async_step_recipe_step()
+                self._editing_index = None
+                return await self.async_step_recipe_steps()
 
-        # Pre-fill with existing step when editing
-        prefill: dict = {}
-        if self._step_prefill and self._step_index < len(self._step_prefill):
-            prefill = self._step_prefill[self._step_index]
-
-        more_exist = bool(
-            self._step_prefill
-            and self._step_index + 1 < len(self._step_prefill)
-        )
+        current_config = self._current_config()
 
         # Drink choices: configured drinks plus any drink the edited recipe
         # already uses, so a prefilled YAML-authored step stays valid.
@@ -615,29 +944,13 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             lowered = {d.lower(): d for d in choices}
             default_drink = lowered.get(str(prefill_drink).lower(), "none")
 
-        # Prefill switch counts (support old switch/switches format)
-        existing_switch_counts: dict[str, int] = {}
-        if prefill.get("switch_counts"):
-            existing_switch_counts = dict(prefill["switch_counts"])
-        elif prefill.get("switches"):
-            raw = prefill["switches"]
-            entities = [raw] if isinstance(raw, str) else list(raw)
-            for e in entities:
-                existing_switch_counts[e] = 1
-        elif prefill.get("switch"):
-            existing_switch_counts[prefill["switch"]] = 1
+        # Every label placeholder the translations mention gets a value.
+        sw_name_placeholders: dict[str, str] = {
+            f"sw_name_{i}": "" for i in range(MAX_AUX_SWITCHES)
+        }
+        for i, entity_id in enumerate(shown):
+            sw_name_placeholders[f"sw_name_{i}"] = switch_display_name(entity_id, self.hass)
 
-        # Build per-switch friendly name placeholders for data_description
-        sw_name_placeholders: dict[str, str] = {}
-        for i, entity_id in enumerate(aux_switches):
-            state = self.hass.states.get(entity_id)
-            if state and state.name:
-                friendly = state.name
-            else:
-                friendly = entity_id.split(".")[-1].replace("_", " ").title()
-            sw_name_placeholders[f"sw_name_{i}"] = friendly
-
-        # Build schema dynamically
         schema_dict: dict = {
             vol.Optional("drink", default=default_drink):
                 selector.SelectSelector(
@@ -650,9 +963,9 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                 selector.BooleanSelector(),
         }
 
-        for i, entity_id in enumerate(aux_switches):
+        for i, entity_id in enumerate(shown):
             default_count = min(
-                max(int(existing_switch_counts.get(entity_id, 0) or 0), 0),
+                max(int(existing_counts.get(entity_id, 0) or 0), 0),
                 MAX_SWITCH_COUNT,
             )
             schema_dict[vol.Optional(f"switch_count_{i}", default=default_count)] = (
@@ -677,16 +990,18 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                 )
             )
         )
-        schema_dict[vol.Optional("add_another", default=more_exist)] = (
-            selector.BooleanSelector()
-        )
+        if editing is None:
+            schema_dict[vol.Optional("add_another", default=False)] = (
+                selector.BooleanSelector()
+            )
 
+        step_num = editing + 1 if editing is not None else len(self._recipe_steps) + 1
         return self.async_show_form(
             step_id="recipe_step",
             data_schema=vol.Schema(schema_dict),
             errors=errors,
             description_placeholders={
-                "step_num": str(self._step_index + 1),
+                "step_num": str(step_num),
                 "recipe_name": self._recipe_name,
                 **sw_name_placeholders,
             },
@@ -719,9 +1034,11 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
     async def async_step_recipe_edit(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Edit: collect updated name and description, then step through steps."""
+        """Edit: collect updated name and description, then show the steps."""
         storage = self._get_storage()
-        existing = storage.get_recipe(self._edit_key) or {}
+        existing = storage.get_recipe(self._edit_key or "")
+        if existing is None:
+            return self.async_abort(reason="recipe_not_found")
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -732,11 +1049,11 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                 self._recipe_name = name
                 self._recipe_description = user_input.get("description") or ""
                 self._reset_builder()
-                self._step_prefill = list(existing.get("steps", []))
+                self._recipe_steps = copy.deepcopy(list(existing.get("steps", [])))
                 configured = {
                     d.lower() for d in self._configured_drinks(self._current_config())
                 }
-                for step in self._step_prefill:
+                for step in self._recipe_steps:
                     drink = step.get("drink")
                     if (
                         drink
@@ -744,7 +1061,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                         and drink not in self._extra_drinks
                     ):
                         self._extra_drinks.append(str(drink))
-                return await self.async_step_recipe_step()
+                return await self.async_step_recipe_steps()
 
         schema = vol.Schema({
             vol.Required("name"): selector.TextSelector(),

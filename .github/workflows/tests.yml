@@ -2,32 +2,52 @@ name: Tests
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    name: Ruff and pytest
+    name: Pytest (Home Assistant ${{ matrix.homeassistant }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Minimum version declared in hacs.json.
+          - homeassistant: "2026.3.1"
+            python-version: "3.14"
+            requirements: .github/requirements_test_min.txt
+            ruff: false
+          # Current pinned version.
+          - homeassistant: "2026.10.4"
+            python-version: "3.14"
+            requirements: requirements_test.txt
+            ruff: true
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: requirements_test.txt
+          cache-dependency-path: ${{ matrix.requirements }}
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements_test.txt
+          pip install -r ${{ matrix.requirements }}
 
       - name: Ruff
+        if: matrix.ruff
         run: ruff check .
 
-      - name: Pytest
-        run: pytest
+      - name: Pytest with coverage
+        run: pytest --cov --cov-report=term-missing

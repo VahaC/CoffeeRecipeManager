@@ -12,7 +12,7 @@
         },
         "data_description": {
           "machine_double_switch": "Leave empty if your machine has no separate double-portion switch.",
-          "auxiliary_switches": "Switches a recipe step can run a number of times, e.g. milk frothing or an extra espresso shot."
+          "auxiliary_switches": "Switches a recipe step can run a number of times, e.g. milk frothing or an extra espresso shot. At most {max_switches}."
         }
       },
       "drinks": {
@@ -27,27 +27,34 @@
         "description": "Select all binary sensors that indicate machine faults. A running recipe pauses while any of them is ON and continues once it clears.",
         "data": {
           "fault_sensors": "Fault sensors",
-          "max_fault_wait": "Maximum wait for a fault to clear"
+          "max_fault_wait": "Maximum wait for a fault to clear",
+          "fault_action": "When a fault interrupts a drink or switch",
+          "max_fault_retries": "Maximum repeats after faults"
         },
         "data_description": {
-          "max_fault_wait": "Minutes to wait before the recipe is stopped with an error. 0 = wait forever."
+          "max_fault_wait": "Minutes to wait before the recipe is stopped with an error. 0 = wait forever.",
+          "fault_action": "What a running recipe does once the fault has cleared: repeat the interrupted drink or switch run, skip it and go on, or stop the recipe at once.",
+          "max_fault_retries": "How many times one drink or switch run may be repeated after faults. 0 = unlimited. Only used with \"Repeat\"."
         }
       },
       "notify": {
         "title": "Notifications & Storage",
-        "description": "Configure notifications and where to store recipes.\n\nFor mobile push, enter the full service name e.g. `notify.mobile_app_my_phone`. Leave as `none` to disable.",
+        "description": "Configure notifications and where to store recipes.\n\nPick a notify service from the list or type its full name, e.g. `notify.mobile_app_my_phone`. Choose `none` to disable notifications.",
         "data": {
-          "notify_service": "Mobile notification service (or 'none')",
+          "notify_service": "Notification service",
           "recipes_file": "Recipes YAML file name"
         },
         "data_description": {
+          "notify_service": "Pick a registered notify service or type one yourself, e.g. notify.mobile_app_my_phone. Choose none to disable.",
           "recipes_file": "A file name ending in .yaml or .yml, stored in the Home Assistant config folder, e.g. coffee_recipes.yaml. Folders and paths are not allowed."
         }
       }
     },
     "error": {
       "entity_not_found": "This entity was not found in Home Assistant. Check that the integration of your coffee machine is loaded and pick an existing entity.",
-      "invalid_recipes_file": "Enter a bare file name ending in .yaml or .yml (e.g. coffee_recipes.yaml), without folders, \"..\" or an absolute path."
+      "invalid_recipes_file": "Enter a bare file name ending in .yaml or .yml (e.g. coffee_recipes.yaml), without folders, \"..\" or an absolute path.",
+      "too_many_switches": "Pick at most {max_switches} auxiliary switches: a recipe step can only show that many switch fields.",
+      "invalid_notify_service": "Enter none or a full service name with its domain, e.g. notify.mobile_app_my_phone."
     },
     "abort": {
       "single_instance_allowed": "Only one Coffee Recipe Manager instance is allowed."
@@ -71,13 +78,18 @@
           "machine_double_switch": "Double shot switch (optional)",
           "fault_sensors": "Fault sensors",
           "max_fault_wait": "Maximum wait for a fault to clear",
-          "notify_service": "Mobile notification service (or 'none')",
+          "fault_action": "When a fault interrupts a drink or switch",
+          "max_fault_retries": "Maximum repeats after faults",
+          "notify_service": "Notification service",
           "auxiliary_switches": "Auxiliary switches (milk, hot water, espresso)"
         },
         "data_description": {
           "machine_double_switch": "Leave empty if your machine has no separate double-portion switch.",
           "max_fault_wait": "Minutes to wait before the recipe is stopped with an error. 0 = wait forever.",
-          "notify_service": "Full service name, e.g. notify.mobile_app_my_phone. Enter 'none' to disable."
+          "fault_action": "What a running recipe does once the fault has cleared: repeat the interrupted drink or switch run, skip it and go on, or stop the recipe at once.",
+          "max_fault_retries": "How many times one drink or switch run may be repeated after faults. 0 = unlimited. Only used with \"Repeat\".",
+          "notify_service": "Pick a registered notify service or type one yourself, e.g. notify.mobile_app_my_phone. Choose none to disable.",
+          "auxiliary_switches": "Switches a recipe step can run a number of times, e.g. milk frothing or an extra espresso shot. At most {max_switches}."
         }
       },
       "machine_drinks": {
@@ -97,7 +109,7 @@
       },
       "recipe_add": {
         "title": "Add Recipe",
-        "description": "Enter the recipe name and description. Next you will add steps one by one.",
+        "description": "Enter the recipe name and description. Next you will enter the first step; after that you can add, change, delete and reorder steps before saving.",
         "data": {
           "name": "Recipe name",
           "description": "Description (optional)"
@@ -105,7 +117,7 @@
       },
       "recipe_step": {
         "title": "Step {step_num} — {recipe_name}",
-        "description": "Select a **Drink** (or leave as *— None —* to skip) and set how many times each auxiliary switch should run (0 = skip).",
+        "description": "Select a **Drink** (or leave as *— None —* to skip) and set how many times each auxiliary switch should run (0 = skip). Switches this step already uses that are not in the auxiliary switch list are shown after them.",
         "data": {
           "drink": "Drink",
           "double": "Double portion",
@@ -119,6 +131,16 @@
           "switch_count_7": "{sw_name_7} (×)",
           "switch_count_8": "{sw_name_8} (×)",
           "switch_count_9": "{sw_name_9} (×)",
+          "switch_count_10": "{sw_name_10} (×)",
+          "switch_count_11": "{sw_name_11} (×)",
+          "switch_count_12": "{sw_name_12} (×)",
+          "switch_count_13": "{sw_name_13} (×)",
+          "switch_count_14": "{sw_name_14} (×)",
+          "switch_count_15": "{sw_name_15} (×)",
+          "switch_count_16": "{sw_name_16} (×)",
+          "switch_count_17": "{sw_name_17} (×)",
+          "switch_count_18": "{sw_name_18} (×)",
+          "switch_count_19": "{sw_name_19} (×)",
           "timeout": "Timeout (seconds)",
           "add_another": "Add another step after this one"
         },
@@ -133,7 +155,28 @@
           "switch_count_7": "{sw_name_7}",
           "switch_count_8": "{sw_name_8}",
           "switch_count_9": "{sw_name_9}",
+          "switch_count_10": "{sw_name_10}",
+          "switch_count_11": "{sw_name_11}",
+          "switch_count_12": "{sw_name_12}",
+          "switch_count_13": "{sw_name_13}",
+          "switch_count_14": "{sw_name_14}",
+          "switch_count_15": "{sw_name_15}",
+          "switch_count_16": "{sw_name_16}",
+          "switch_count_17": "{sw_name_17}",
+          "switch_count_18": "{sw_name_18}",
+          "switch_count_19": "{sw_name_19}",
           "timeout": "How long to wait for this step to finish before the recipe stops with an error."
+        }
+      },
+      "recipe_steps": {
+        "title": "Steps — {recipe_name}",
+        "description": "Steps of **{recipe_name}**:\n\n{steps}\n\nChoose what to do. *Edit*, *Delete*, *Move up* and *Move down* apply to the step picked below. Nothing is written to the recipes file until you choose *Save recipe*.",
+        "data": {
+          "action": "Action",
+          "step": "Step"
+        },
+        "data_description": {
+          "step": "The step that Edit, Delete, Move up and Move down apply to."
         }
       },
       "recipe_edit_select": {
@@ -145,7 +188,7 @@
       },
       "recipe_edit": {
         "title": "Edit Recipe: {recipe_key}",
-        "description": "Update the recipe name and description. Next you will re-enter steps one by one. The recipe key stays the same.",
+        "description": "Update the recipe name and description. Next you will see the list of steps, where you can change, add, delete and reorder them. The recipe key stays the same.",
         "data": {
           "name": "Recipe name",
           "description": "Description (optional)"
@@ -163,15 +206,291 @@
       "entity_not_found": "This entity was not found in Home Assistant. Check that the integration of your coffee machine is loaded and pick an existing entity.",
       "step_no_action": "At least one action is required: select a drink or set a switch count ≥ 1.",
       "invalid_recipe_name": "The name must contain at least one letter or digit.",
-      "recipe_exists": "A recipe with this name already exists. Choose another name or edit the existing recipe."
+      "recipe_exists": "A recipe with this name already exists. Choose another name or edit the existing recipe.",
+      "too_many_switches": "Pick at most {max_switches} auxiliary switches: a recipe step can only show that many switch fields.",
+      "invalid_notify_service": "Enter none or a full service name with its domain, e.g. notify.mobile_app_my_phone.",
+      "recipe_key_invalid_in_file": "The recipes file already has an invalid recipe with the key {recipe_key}. Fix or delete that recipe in the YAML file first (see the Home Assistant log for the error), or choose another name.",
+      "recipe_no_steps": "The recipe has no steps. Add at least one step before saving.",
+      "recipe_step_required": "Pick the step this action applies to.",
+      "invalid_drink_in_recipe": "The recipe contains drinks that are not in the configured drink list. Edit those steps or update Available drinks.",
+      "recipe_save_failed": "The recipe could not be saved because a step is not valid. See the Home Assistant log for details, then edit that step."
     },
     "abort": {
       "no_recipes": "No recipes found. Add one first.",
       "recipe_save_failed": "Failed to save recipe — check the steps format. See the Home Assistant log for details.",
-      "recipe_exists": "A recipe with this name was added in the meantime. Nothing was saved.",
       "recipe_not_found": "This recipe no longer exists. Nothing was deleted.",
-      "recipes_file_error": "The recipes file could not be read or written, so nothing was changed. Fix the YAML file (see the Home Assistant log for the error), then run the coffee_recipe_manager.reload_recipes action and try again.",
-      "invalid_drink_in_recipe": "Recipe contains drinks not supported by this machine. Check the configured drink list."
+      "recipes_file_error": "The recipes file could not be read or written, so nothing was changed. Fix the YAML file (see the Home Assistant log for the error), then run the coffee_recipe_manager.reload_recipes action and try again."
+    }
+  },
+  "selector": {
+    "fault_action": {
+      "options": {
+        "retry": "Repeat the interrupted drink or switch run",
+        "skip": "Skip it and continue with the next action",
+        "fail": "Stop the recipe"
+      }
+    },
+    "recipe_steps_action": {
+      "options": {
+        "save": "Save recipe",
+        "add": "Add a step at the end",
+        "edit": "Edit the selected step",
+        "delete": "Delete the selected step",
+        "move_up": "Move the selected step up",
+        "move_down": "Move the selected step down"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "recipe_status": {
+        "name": "Recipe Status",
+        "state": {
+          "idle": "Idle",
+          "running": "Running",
+          "waiting_fault_clear": "Waiting for fault to clear",
+          "error": "Error",
+          "completed": "Completed"
+        }
+      },
+      "last_brew": {
+        "name": "Last Brew"
+      },
+      "total_brews": {
+        "name": "Total Brews"
+      }
+    },
+    "select": {
+      "recipe_select": {
+        "name": "Select Recipe"
+      }
+    },
+    "button": {
+      "brew_selected_recipe": {
+        "name": "Brew Selected Recipe"
+      },
+      "abort_recipe": {
+        "name": "Abort Recipe"
+      },
+      "view_selected_recipe": {
+        "name": "View Selected Recipe"
+      },
+      "edit_recipes": {
+        "name": "Edit Recipes"
+      }
+    }
+  },
+  "exceptions": {
+    "not_set_up": {
+      "message": "Coffee Recipe Manager is not set up: no loaded config entry"
+    },
+    "recipe_not_found": {
+      "message": "Recipe \"{key}\" not found. Available keys: {available}"
+    },
+    "no_recipe_key": {
+      "message": "Cannot derive a recipe key from the name \"{name}\". Pass an explicit key (lowercase letters, digits and underscores)"
+    },
+    "drinks_not_configured": {
+      "message": "Recipe \"{name}\" uses drinks not configured for this machine: {drinks}. Allowed: {allowed}"
+    },
+    "recipe_invalid": {
+      "message": "Recipe \"{name}\" failed validation and was not saved; see the Home Assistant log for details"
+    },
+    "recipes_file_not_loaded": {
+      "message": "Recipes file could not be loaded: {error}"
+    },
+    "recipes_file_error": {
+      "message": "The recipes file was not changed: {error}"
+    },
+    "brew_select_not_loaded": {
+      "message": "Cannot brew: the recipe select entity of Coffee Recipe Manager is not loaded"
+    },
+    "brew_no_recipe_selected": {
+      "message": "Cannot brew: no recipe is selected. Add a recipe first (Settings > Devices & services > Coffee Recipe Manager > Configure)"
+    },
+    "brew_recipe_gone": {
+      "message": "Cannot brew: the selected recipe \"{key}\" no longer exists. Pick another recipe and try again"
+    },
+    "recipe_already_running": {
+      "message": "Recipe \"{recipe}\" is already running. Abort it first to start it again"
+    },
+    "reason_offline_no_state": {
+      "message": "Machine is offline: {entity_id} has no state"
+    },
+    "reason_offline_unavailable": {
+      "message": "Machine is offline: {entity_id} is unavailable"
+    },
+    "reason_drink_not_found": {
+      "message": "Drink \"{drink}\" not found in select entity {entity_id}. Valid options: {options}"
+    },
+    "reason_double_switch_missing": {
+      "message": "Double switch {entity_id} not found, so a double portion cannot be set. Check the double switch in the integration settings"
+    },
+    "reason_switch_not_found": {
+      "message": "Switch entity {entity_id} not found. Check the entity ID in the recipe"
+    },
+    "reason_machine_busy": {
+      "message": "Machine is still busy after {timeout}s ({entity_id} stays on)"
+    },
+    "reason_drink_not_accepted": {
+      "message": "Machine did not accept drink \"{drink}\" ({entity_id} shows \"{shown}\")"
+    },
+    "reason_fault_during": {
+      "message": "Fault during \"{label}\": {fault}"
+    },
+    "reason_fault_gave_up": {
+      "message": "Fault during \"{label}\": {fault}. Gave up after {max_retries} repeats"
+    },
+    "reason_timeout": {
+      "message": "Timeout after {timeout}s waiting for machine to finish"
+    },
+    "reason_timeout_label": {
+      "message": "Timeout after {timeout}s waiting for machine to finish \"{label}\""
+    },
+    "reason_fault_not_cleared": {
+      "message": "Fault \"{fault}\" was not cleared within {minutes} min"
+    },
+    "reason_unexpected": {
+      "message": "Unexpected error: {error}"
+    },
+    "notify_paused": {
+      "message": "⚠️ Recipe paused: {recipe}\nStep {step}/{total}\nFault: {fault}"
+    },
+    "pause_then_continue": {
+      "message": "Nothing was started yet: fix the fault and the recipe continues automatically."
+    },
+    "pause_then_repeat": {
+      "message": "Fix the fault: if the machine stopped, \"{label}\" is then repeated and the recipe continues. If the machine carries on by itself, the recipe waits for it to finish instead."
+    },
+    "pause_then_repeat_limited": {
+      "message": "Fix the fault: if the machine stopped, \"{label}\" is then repeated (repeat {repeat} of at most {max_retries}) and the recipe continues. If the machine carries on by itself, the recipe waits for it to finish instead."
+    },
+    "pause_then_skip": {
+      "message": "Fix the fault: if the machine stopped, \"{label}\" is then skipped and the recipe continues with the next action. If the machine carries on by itself, the recipe first waits for it to finish."
+    },
+    "pause_time_limit": {
+      "message": "If the fault is not fixed within {minutes} min, the recipe is stopped."
+    },
+    "pause_no_time_limit": {
+      "message": "The recipe waits until the fault is fixed or the recipe is aborted."
+    },
+    "notify_resumed": {
+      "message": "✅ Fault resolved. Resuming recipe: {recipe}\nStep {step}/{total}"
+    },
+    "notify_failed": {
+      "message": "☕ Recipe failed: {recipe}\nStep {step}/{total}\nReason: {reason}"
+    },
+    "text_no_recipes": {
+      "message": "No recipes found."
+    },
+    "title_recipe_list": {
+      "message": "Coffee Recipes"
+    },
+    "title_recipe_detail": {
+      "message": "Coffee Recipe Detail"
+    },
+    "text_no_recipe_selected": {
+      "message": "No recipe selected."
+    },
+    "text_recipe_not_found": {
+      "message": "Recipe `{key}` not found."
+    },
+    "title_recipe": {
+      "message": "Recipe: {name}"
+    },
+    "text_edit_shortcut": {
+      "message": "Tap the link below to open the recipe editor:\n\n[✏️ Open Recipe Editor]({path})"
+    },
+    "logbook_started": {
+      "message": "recipe \"{recipe}\" started"
+    },
+    "logbook_completed": {
+      "message": "recipe \"{recipe}\" completed"
+    },
+    "logbook_failed": {
+      "message": "recipe \"{recipe}\" failed at step {step}: {reason}"
+    },
+    "logbook_aborted": {
+      "message": "recipe \"{recipe}\" aborted at step {step}"
+    },
+    "logbook_unknown_error": {
+      "message": "unknown error"
+    }
+  },
+  "issues": {
+    "recipes_file_unreadable": {
+      "title": "Recipes file {file} cannot be loaded",
+      "description": "Coffee Recipe Manager could not read its recipes file `{path}`:\n\n{error}\n\nUntil it is fixed, the recipes loaded before the error stay in use (none, if the file was already broken when Home Assistant started). Nothing is written to the file while it cannot be read, so your hand edits are not overwritten; adding, editing and deleting recipes is blocked meanwhile.\n\nTo fix it, correct the YAML in the file, then run the `coffee_recipe_manager.reload_recipes` action (Developer tools > Actions), or open Settings > Devices & services > Coffee Recipe Manager > Configure > Manage recipes, which reads the file again. This message disappears as soon as the file loads."
+    },
+    "invalid_recipes": {
+      "title": "Some recipes in {file} are invalid ({count})",
+      "description": "These recipes in `{file}` were skipped because they are invalid:\n\n{recipes}\n\nThey stay in the file unchanged; nothing is overwritten. To fix them, correct them in the YAML file, then run the `coffee_recipe_manager.reload_recipes` action (Developer tools > Actions), or open Settings > Devices & services > Coffee Recipe Manager > Configure > Manage recipes, which reads the file again. Saving a recipe with the same key from Home Assistant also replaces an invalid one. This message disappears as soon as no invalid recipes are left."
+    }
+  },
+  "services": {
+    "brew_recipe": {
+      "name": "Brew recipe",
+      "description": "Start brewing a custom coffee recipe. Fails if the key is unknown. Use \"List recipes\" to see available keys.",
+      "fields": {
+        "recipe_name": {
+          "name": "Recipe key",
+          "description": "The key of the recipe (e.g. \"macchiato_americano\"). Use \"List recipes\" to see all keys."
+        }
+      }
+    },
+    "abort_recipe": {
+      "name": "Abort recipe",
+      "description": "Stop the currently running recipe."
+    },
+    "reload_recipes": {
+      "name": "Reload recipes",
+      "description": "Reload recipes from the YAML file (after manual edits). Fails if the file cannot be read; recipes that fail validation are skipped and listed under Settings > Repairs."
+    },
+    "add_recipe": {
+      "name": "Add recipe",
+      "description": "Add a recipe, or update it if the key already exists. Fails if a drink is not in the configured drink list or the steps are invalid.",
+      "fields": {
+        "name": {
+          "name": "Recipe name",
+          "description": "Human-readable name for the recipe."
+        },
+        "key": {
+          "name": "Recipe key",
+          "description": "Optional key (lowercase letters, digits and underscores). Defaults to a key derived from the name; pass the key of an existing recipe to update it."
+        },
+        "description": {
+          "name": "Description",
+          "description": "Optional description."
+        },
+        "steps": {
+          "name": "Steps",
+          "description": "List of steps. Each step may brew a drink, run auxiliary switches, or both (the drink is brewed first, then the switches):\n- drink: drink name (optional when the step only runs switches)\n- double: brew a double portion (optional, default false)\n- timeout: seconds per drink / per switch run, 10-3600 (optional, default 300)\n- switch_counts: map of switch entity_id to how many times to run it, 0-10 (preferred)\nLegacy formats \"switch\" (one entity_id) and \"switches\" (list) are still accepted."
+        }
+      }
+    },
+    "delete_recipe": {
+      "name": "Delete recipe",
+      "description": "Delete a recipe by its key. Fails if the key is unknown. Use \"List recipes\" to see available keys.",
+      "fields": {
+        "recipe_name": {
+          "name": "Recipe key",
+          "description": "The key of the recipe to delete (e.g. \"macchiato_americano\")."
+        }
+      }
+    },
+    "list_recipes": {
+      "name": "List recipes",
+      "description": "List all saved recipes with their keys and steps. Shows a notification, or returns the recipes as response data (keys, names, descriptions, steps) when called with a response variable."
+    },
+    "get_recipe": {
+      "name": "Get recipe detail",
+      "description": "Show full details (steps) of a single recipe in a notification, or return them as response data when called with a response variable. Fails if the key is unknown.",
+      "fields": {
+        "recipe_name": {
+          "name": "Recipe key",
+          "description": "The key of the recipe to inspect."
+        }
+      }
     }
   }
 }

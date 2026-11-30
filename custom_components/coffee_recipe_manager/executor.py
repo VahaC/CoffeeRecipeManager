@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING, NamedTuple
 
+from homeassistant.components import persistent_notification
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -14,8 +17,11 @@ from homeassistant.util import dt as dt_util
 from .const import (
     BREW_STATS_STORE_KEY,
     BREW_STATS_STORE_VERSION,
+    DEFAULT_FAULT_ACTION,
+    DEFAULT_MAX_FAULT_RETRIES,
     DEFAULT_STEP_TIMEOUT,
     DOMAIN,
+    EVENT_RECIPE_ABORTED,
     EVENT_RECIPE_COMPLETED,
     EVENT_RECIPE_FAILED,
     EVENT_RECIPE_STARTED,
@@ -25,7 +31,12 @@ from .const import (
     EXECUTOR_IDLE,
     EXECUTOR_RUNNING,
     EXECUTOR_WAITING_FAULT_CLEAR,
+    FAULT_ACTION_FAIL,
+    FAULT_ACTION_RETRY,
+    FAULT_ACTION_SKIP,
+    FAULT_ACTIONS,
 )
+from .messages import async_load_messages, message
 
 if TYPE_CHECKING:
     from homeassistant.core import Event, EventStateChangedData
@@ -38,13 +49,32 @@ SWITCH_RUN_SETTLE_DELAY = 5  # between repeated runs of one auxiliary switch
 COMPLETION_GRACE = 5  # extra time on top of the step timeout
 FAULT_RESUME_DELAY = 2  # after all faults cleared, before resuming
 ABORT_GRACE_PERIOD = 5  # how long abort waits for the run to stop by itself
+SELECT_CONFIRM_TIMEOUT = 10  # how long the drink select may take to show the new drink
 
-# Results of _activate_and_wait
+# Results of an action attempt / of the fault policy
 _RESULT_OK = "ok"
 _RESULT_RETRY = "retry"  # a fault occurred and was cleared: repeat the action
+_RESULT_SKIP = "skip"  # a fault occurred and was cleared: go on with the next action
 _RESULT_STOP = "stop"  # aborted or failed: status is already set
 
 _NO_DRINK_VALUES = ("", "none")
+
+NOTIFICATION_ID = f"{DOMAIN}_notification"
+NOTIFICATION_TITLE = "Coffee Recipe Manager"
+
+
+class _Reason(NamedTuple):
+    """A failure reason: a message key and its placeholders."""
+
+    key: str
+    placeholders: dict[str, object]
+
+
+class _Fault(NamedTuple):
+    """A fault that interrupted an action after it was started."""
+
+    description: str
+    sensors: set[str]
 
 
 class RecipeExecutor:
@@ -62,6 +92,7 @@ class RecipeExecutor:
 
         self._status = EXECUTOR_IDLE
         self._current_recipe: str | None = None
+        self._current_recipe_key: str | None = None
         self._current_step: int = 0
         self._total_steps: int = 0
         self._error: str | None = None
@@ -77,6 +108,8 @@ class RecipeExecutor:
         # Serialises brew()/abort() so a double tap cannot start two runs.
         self._control_lock = asyncio.Lock()
         self._store = Store(hass, BREW_STATS_STORE_VERSION, BREW_STATS_STORE_KEY)
+        # True while the status notification only says "paused" (not a failure).
+        self._pause_notification_shown = False
 
     # ------------------------------------------------------------------
     # Public properties
@@ -172,11 +205,26 @@ class RecipeExecutor:
     async def brew(
         self, recipe_name: str, steps: list[dict], recipe_key: str | None = None
     ) -> None:
-        """Start brewing a recipe. Stops any unfinished run first.
+        """Start brewing a recipe. Stops an unfinished run of another recipe first.
 
         *recipe_key* is the key the brew is counted under (the name if omitted).
+        Raises HomeAssistantError when the same recipe key is still running or
+        paused: starting it again would pour a second cup into the same one.
+        The current run is left untouched in that case.
         """
+        count_key = recipe_key or recipe_name
         async with self._control_lock:
+            if self._run_active() and self._current_recipe_key == count_key:
+                _LOGGER.warning(
+                    "Recipe '%s' is already running (status %s); not starting it again",
+                    self._current_recipe, self._status,
+                )
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="recipe_already_running",
+                    translation_placeholders={"recipe": str(self._current_recipe)},
+                )
+
             if self._task is not None and not self._task.done():
                 _LOGGER.info(
                     "Stopping unfinished recipe '%s' (status %s) before starting '%s'",
@@ -184,21 +232,35 @@ class RecipeExecutor:
                 )
                 await self._async_stop_run()
 
+            # Texts in the instance language; a no-op once they are cached.
+            await async_load_messages(self.hass)
+            # A new run makes the last pause or failure notification obsolete.
+            self._dismiss_notification()
+
             self._abort_event.clear()
             self._current_recipe = recipe_name
+            self._current_recipe_key = count_key
             self._total_steps = len(steps)
             self._current_step = 0
             self._current_step_drink = None
             self._error = None
             self._set_status(EXECUTOR_RUNNING)
 
-            self.hass.bus.async_fire(EVENT_RECIPE_STARTED, {"recipe": recipe_name})
+            self.hass.bus.async_fire(EVENT_RECIPE_STARTED, self._event_data())
             _LOGGER.info("Starting recipe: %s (%d steps)", recipe_name, len(steps))
 
             self._task = self.hass.async_create_background_task(
-                self._run(recipe_name, steps, recipe_key or recipe_name),
+                self._run(recipe_name, steps, count_key),
                 f"{DOMAIN} recipe {recipe_name}",
             )
+
+    def _run_active(self) -> bool:
+        """Return True while a run is brewing or paused on a fault."""
+        return (
+            self._task is not None
+            and not self._task.done()
+            and self._status in (EXECUTOR_RUNNING, EXECUTOR_WAITING_FAULT_CLEAR)
+        )
 
     async def abort(self) -> None:
         """Abort the current recipe (if any). Always ends in status idle."""
@@ -206,25 +268,38 @@ class RecipeExecutor:
             _LOGGER.info("Aborting recipe: %s", self._current_recipe)
             await self._async_stop_run()
             self._cleanup()
+            self._error = None
+            self._dismiss_pause_notification()
             self._set_status(EXECUTOR_IDLE)
 
     async def _async_stop_run(self) -> None:
-        """Signal abort and wait until the run task has finished."""
+        """Signal abort and wait until the run task has finished.
+
+        Fires EVENT_RECIPE_ABORTED when this stops a run that had neither
+        completed nor failed yet.
+        """
         self._abort_event.set()
         task = self._task
         if task is None or task.done():
             return
-        done, _ = await asyncio.wait({task}, timeout=ABORT_GRACE_PERIOD)
-        if done:
-            return
-        _LOGGER.warning(
-            "Recipe '%s' did not stop within %ss, cancelling it",
-            self._current_recipe, ABORT_GRACE_PERIOD,
-        )
-        task.cancel()
-        done, _ = await asyncio.wait({task}, timeout=ABORT_GRACE_PERIOD)
-        if not done:
-            _LOGGER.error("Recipe task '%s' ignored cancellation", self._current_recipe)
+        unfinished = self._status not in (EXECUTOR_COMPLETED, EXECUTOR_ERROR)
+        data = self._event_data(step=self._current_step)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=ABORT_GRACE_PERIOD)
+            if done:
+                return
+            _LOGGER.warning(
+                "Recipe '%s' did not stop within %ss, cancelling it",
+                self._current_recipe, ABORT_GRACE_PERIOD,
+            )
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=ABORT_GRACE_PERIOD)
+            if not done:
+                _LOGGER.error("Recipe task '%s' ignored cancellation", self._current_recipe)
+        finally:
+            # A run that completed or failed while we waited was not ended by the abort.
+            if unfinished and self._status not in (EXECUTOR_COMPLETED, EXECUTOR_ERROR):
+                self.hass.bus.async_fire(EVENT_RECIPE_ABORTED, data)
 
     # ------------------------------------------------------------------
     # Internal execution
@@ -242,7 +317,7 @@ class RecipeExecutor:
                 self._set_status(EXECUTOR_RUNNING)
                 self.hass.bus.async_fire(
                     EVENT_STEP_STARTED,
-                    {"recipe": recipe_name, "step": idx + 1, "total": self._total_steps},
+                    self._event_data(step=idx + 1, total=self._total_steps),
                 )
                 _LOGGER.info(
                     "Recipe '%s': step %d/%d — %s",
@@ -258,8 +333,9 @@ class RecipeExecutor:
             self._last_completed_at = dt_util.utcnow().isoformat()
             self._brew_count[count_key] = self._brew_count.get(count_key, 0) + 1
             self._current_step_drink = None
+            self._dismiss_pause_notification()
             self._set_status(EXECUTOR_COMPLETED)
-            self.hass.bus.async_fire(EVENT_RECIPE_COMPLETED, {"recipe": recipe_name})
+            self.hass.bus.async_fire(EVENT_RECIPE_COMPLETED, self._event_data())
             _LOGGER.info("Recipe '%s' completed successfully", recipe_name)
             self.hass.async_create_task(self._save_stats())
 
@@ -267,7 +343,7 @@ class RecipeExecutor:
             _LOGGER.info("Recipe task cancelled")
         except Exception as exc:  # noqa: BLE001
             _LOGGER.exception("Unexpected error in recipe '%s'", recipe_name)
-            await self._fail(str(exc))
+            await self._fail("reason_unexpected", error=exc)
         finally:
             self._cleanup()
 
@@ -325,30 +401,30 @@ class RecipeExecutor:
 
     async def _brew_drink(self, drink: str, double: bool, timeout: int) -> bool:
         """Select the drink, set double, press Start and wait for completion."""
-        # Resolve drink name case-insensitively against the select entity options.
-        # This tolerates minor capitalisation differences (e.g. "Hotmilk" vs "HotMilk").
         drink_entity = self.config["machine_drink_select"]
         start_entity = self.config["machine_start_switch"]
+        machine_entities = [drink_entity, start_entity]
+
+        # An offline select has no usable options: report it as offline, not as
+        # an unknown drink. An unusable double switch would change the portion.
+        problem = self._offline_reason(machine_entities) or self._double_switch_problem(double)
+        if problem is not None:
+            await self._fail(*problem)
+            return False
+
+        # Resolve drink name case-insensitively against the select entity options.
+        # This tolerates minor capitalisation differences (e.g. "Hotmilk" vs "HotMilk").
         resolved = self._resolve_drink_option(drink, drink_entity)
         if resolved is None:
             await self._fail(
-                f"Drink '{drink}' not found in select entity '{drink_entity}'. "
-                f"Valid options: {self._get_drink_options(drink_entity)}"
+                "reason_drink_not_found",
+                drink=drink,
+                entity_id=drink_entity,
+                options=", ".join(self._get_drink_options(drink_entity)),
             )
             return False
 
-        while True:
-            if self._abort_requested():
-                return False
-
-            # 1. Check faults BEFORE starting — wait until cleared
-            fault = self._get_active_fault()
-            if fault:
-                if not await self._wait_for_fault_clear(fault):
-                    return False
-                continue
-
-            # 2. Select drink
+        async def _attempt() -> str | _Fault:
             self._current_step_drink = resolved
             self._set_status(EXECUTOR_RUNNING)
             await self.hass.services.async_call(
@@ -356,10 +432,15 @@ class RecipeExecutor:
                 {"entity_id": drink_entity, "option": resolved},
                 blocking=True,
             )
+            if not await self._confirm_drink_selected(drink_entity, resolved):
+                return _RESULT_STOP
 
-            # 3. Set double if needed
             double_entity = self.config.get("machine_double_switch")
             if double_entity:
+                # Checked again: the switch may have dropped out since the step began.
+                if (problem := self._double_switch_problem(double)) is not None:
+                    await self._fail(*problem)
+                    return _RESULT_STOP
                 if self.hass.states.get(double_entity) is None:
                     _LOGGER.warning(
                         "Double switch entity '%s' not found — skipping double setting",
@@ -367,7 +448,7 @@ class RecipeExecutor:
                     )
                 else:
                     if self._abort_requested():
-                        return False
+                        return _RESULT_STOP
                     await self.hass.services.async_call(
                         "switch", "turn_on" if double else "turn_off",
                         {"entity_id": double_entity},
@@ -377,66 +458,39 @@ class RecipeExecutor:
             # Small delay to let the machine accept the settings
             if not await self._sleep(DRINK_SETTLE_DELAY):
                 self._abort_requested()
-                return False
+                return _RESULT_STOP
 
-            # 4. Press Start and wait for the start switch to go ON -> OFF
-            result = await self._activate_and_wait(start_entity, timeout, label=None)
-            if result == _RESULT_OK:
-                return True
-            if result == _RESULT_RETRY:
-                _LOGGER.info(
-                    "Recipe '%s' step %d: fault cleared, restarting step",
-                    self._current_recipe, self._current_step,
-                )
-                continue
-            return False
+            # Press Start and wait for the start switch to go ON -> OFF
+            return await self._activate_and_wait(start_entity, timeout, label=None)
+
+        return await self._run_action(machine_entities, timeout, resolved, _attempt)
 
     async def _run_switches(self, switch_runs: list[tuple[str, int]], timeout: int) -> bool:
         """Run each auxiliary switch the requested number of times, in sequence."""
         # Validate all entities before starting
         for entity_id, _ in switch_runs:
             if self.hass.states.get(entity_id) is None:
-                await self._fail(
-                    f"Switch entity '{entity_id}' not found. "
-                    f"Check the entity ID in the recipe."
-                )
+                await self._fail("reason_switch_not_found", entity_id=entity_id)
                 return False
 
+        start_entity = self.config["machine_start_switch"]
         for entity_id, count in switch_runs:
             _LOGGER.debug(
                 "[CRM] switch loop START: entity=%s count=%d timeout=%d recipe='%s' step=%d",
                 entity_id, count, timeout, self._current_recipe, self._current_step,
             )
+            machine_entities = list(dict.fromkeys((start_entity, entity_id)))
+
+            async def _attempt(entity_id: str = entity_id) -> str | _Fault:
+                self._current_step_drink = entity_id
+                self._set_status(EXECUTOR_RUNNING)
+                return await self._activate_and_wait(entity_id, timeout, label=entity_id)
+
             for run_num in range(count):
                 run_start = self.hass.loop.time()
                 _LOGGER.debug("[CRM] run %d/%d BEGIN entity=%s", run_num + 1, count, entity_id)
 
-                while True:
-                    if self._abort_requested():
-                        return False
-
-                    fault = self._get_active_fault()
-                    if fault:
-                        if not await self._wait_for_fault_clear(fault):
-                            return False
-                        continue
-
-                    self._current_step_drink = entity_id
-                    self._set_status(EXECUTOR_RUNNING)
-
-                    result = await self._activate_and_wait(entity_id, timeout, label=entity_id)
-                    _LOGGER.debug(
-                        "[CRM] _activate_and_wait returned '%s' entity=%s run %d/%d",
-                        result, entity_id, run_num + 1, count,
-                    )
-                    if result == _RESULT_OK:
-                        break  # next run / next switch
-                    if result == _RESULT_RETRY:
-                        _LOGGER.debug(
-                            "[CRM] fault cleared, restarting switch '%s' (run %d/%d)",
-                            entity_id, run_num + 1, count,
-                        )
-                        continue
+                if not await self._run_action(machine_entities, timeout, entity_id, _attempt):
                     return False
 
                 _LOGGER.debug(
@@ -460,9 +514,273 @@ class RecipeExecutor:
             )
         return True
 
+    async def _run_action(
+        self,
+        machine_entities: list[str],
+        timeout: int,
+        label: str,
+        attempt: Callable[[], Awaitable[str | _Fault]],
+    ) -> bool:
+        """Run one action (one drink, or one run of one switch) until it is done.
+
+        Before every attempt the machine must be online, free of faults and idle.
+        A fault that interrupts a started attempt goes to the fault policy; the
+        number of repeats it causes is counted per action.
+
+        When the machine is still busy (start switch ON) once the fault has
+        cleared, the action carried on by itself (a short fault blip): it is
+        awaited to the end and counts as done, never repeated, under both the
+        retry and the skip policy. Only a machine that stopped is repeated
+        (retry) or left for the next action (skip).
+
+        Returns True when the action completed (or was skipped after a fault);
+        False when the run was aborted or failed (status is already set).
+        """
+        retries = 0
+        while True:
+            if not await self._prepare_action(machine_entities, timeout):
+                return False
+
+            result = await attempt()
+            repeat = False
+            while isinstance(result, _Fault):
+                policy = await self._handle_action_fault(result, retries, label)
+                if policy == _RESULT_STOP:
+                    return False
+                if self._machine_busy():
+                    _LOGGER.info(
+                        "Recipe '%s' step %d: fault cleared, '%s' continued by itself; "
+                        "waiting for it to finish",
+                        self._current_recipe, self._current_step, label,
+                    )
+                    # OK, another fault (handled by this loop) or STOP.
+                    result = await self._wait_resumed_action(timeout, label)
+                    continue
+                if policy == _RESULT_SKIP:
+                    _LOGGER.info(
+                        "Recipe '%s' step %d: fault cleared, skipping '%s'",
+                        self._current_recipe, self._current_step, label,
+                    )
+                    return True
+                retries += 1
+                _LOGGER.info(
+                    "Recipe '%s' step %d: fault cleared, repeating '%s' (repeat %d)",
+                    self._current_recipe, self._current_step, label, retries,
+                )
+                repeat = True
+                break
+
+            if repeat:
+                continue
+            if result == _RESULT_OK:
+                return True
+            if result == _RESULT_RETRY:
+                # A fault before the action was started: nothing was poured yet.
+                continue
+            return False
+
+    async def _wait_resumed_action(self, timeout: int, label: str) -> str | _Fault:
+        """Wait for an action that carried on by itself after a fault to finish.
+
+        The machine is busy (start switch ON); the action is done when the start
+        switch goes directly ON -> OFF. Waits at most ``timeout +
+        COMPLETION_GRACE`` seconds.
+
+        Returns "ok", a _Fault (a fault sensor turned on again before the
+        machine finished) or "stop" (aborted or failed; status already set).
+        """
+        start_entity = self.config["machine_start_switch"]
+        fault_sensors = list(self.config.get("fault_sensors", []))
+        wake_event = asyncio.Event()
+        finished: list[bool] = []
+        fault_detected: list[str] = []
+        fault_entities: set[str] = set()
+
+        @callback
+        def _listener(event: Event[EventStateChangedData]) -> None:
+            entity = event.data["entity_id"]
+            new_state = event.data["new_state"]
+            if new_state is None:
+                return
+            if entity == start_entity:
+                old_state = event.data["old_state"]
+                if (
+                    new_state.state == "off"
+                    and old_state is not None
+                    and old_state.state == "on"
+                ):
+                    finished.append(True)
+                    wake_event.set()
+            elif new_state.state == "on":
+                fault_detected.append(f"{entity} = on")
+                fault_entities.add(entity)
+                wake_event.set()
+
+        unsub = async_track_state_change_event(
+            self.hass, [start_entity, *fault_sensors], _listener
+        )
+        try:
+            if not self._machine_busy():
+                return _RESULT_OK
+            # A fault that came back during the resume delay.
+            if active := self._active_fault_sensors():
+                return _Fault(
+                    ", ".join(f"{sensor} = on" for sensor in active), set(active)
+                )
+
+            outcome = await self._wait_or_abort(wake_event, timeout + COMPLETION_GRACE)
+            if outcome == "abort":
+                self._abort_requested()
+                return _RESULT_STOP
+            if finished:
+                # Finished; a fault that came with it is handled before the next action.
+                return _RESULT_OK
+            if fault_detected:
+                return _Fault(", ".join(fault_detected), set(fault_entities))
+            await self._fail("reason_timeout_label", timeout=timeout, label=label)
+            return _RESULT_STOP
+        finally:
+            unsub()
+
+    async def _prepare_action(self, machine_entities: list[str], timeout: int) -> bool:
+        """Wait until the machine can take the next command.
+
+        Fails at once when one of *machine_entities* is offline (Home Assistant
+        silently skips service calls to unavailable entities). Waits for active
+        faults to clear and for a busy machine (start switch ON) to finish.
+        Returns False when aborted or failed (status is already set).
+        """
+        while True:
+            if self._abort_requested():
+                return False
+
+            if (offline := self._offline_reason(machine_entities)) is not None:
+                await self._fail(*offline)
+                return False
+
+            fault = self._get_active_fault()
+            if fault:
+                if not await self._wait_for_fault_clear(fault):
+                    return False
+                continue
+
+            if self._machine_busy():
+                if not await self._wait_machine_idle(timeout):
+                    return False
+                continue  # re-check: the machine may have faulted or gone offline
+
+            return True
+
+    def _machine_busy(self) -> bool:
+        """Return True while the machine's start switch is ON."""
+        state = self.hass.states.get(self.config["machine_start_switch"])
+        return state is not None and state.state == "on"
+
+    async def _wait_machine_idle(self, timeout: int) -> bool:
+        """Wait until the start switch is no longer ON (someone else is brewing).
+
+        Without this the foreign ON -> OFF would be taken as our own completion.
+        Returns True when idle; False when aborted or when the machine stayed
+        busy for *timeout* seconds (recipe failed).
+        """
+        start_entity = self.config["machine_start_switch"]
+        idle_event = asyncio.Event()
+
+        @callback
+        def _idle_listener(event: Event[EventStateChangedData]) -> None:
+            new_state = event.data["new_state"]
+            if new_state is None or new_state.state != "on":
+                idle_event.set()
+
+        unsub = async_track_state_change_event(self.hass, [start_entity], _idle_listener)
+        try:
+            if not self._machine_busy():
+                return True
+            _LOGGER.info(
+                "Recipe '%s' step %d: machine is busy (%s is on), waiting up to %ss",
+                self._current_recipe, self._current_step, start_entity, timeout,
+            )
+            outcome = await self._wait_or_abort(idle_event, timeout)
+            if outcome == "abort":
+                self._abort_requested()
+                return False
+            if outcome == "timeout":
+                await self._fail(
+                    "reason_machine_busy", timeout=timeout, entity_id=start_entity
+                )
+                return False
+            return True
+        finally:
+            unsub()
+
+    async def _confirm_drink_selected(self, drink_entity: str, option: str) -> bool:
+        """Wait until the drink select shows *option*.
+
+        Returns False when aborted or when the select did not change within
+        SELECT_CONFIRM_TIMEOUT seconds (recipe failed; Start is not pressed).
+        """
+        selected = asyncio.Event()
+
+        @callback
+        def _select_listener(event: Event[EventStateChangedData]) -> None:
+            new_state = event.data["new_state"]
+            if new_state is not None and new_state.state == option:
+                selected.set()
+
+        unsub = async_track_state_change_event(self.hass, [drink_entity], _select_listener)
+        try:
+            state = self.hass.states.get(drink_entity)
+            if state is not None and state.state == option:
+                return True
+            outcome = await self._wait_or_abort(selected, SELECT_CONFIRM_TIMEOUT)
+            if outcome == "abort":
+                self._abort_requested()
+                return False
+            if outcome == "timeout":
+                state = self.hass.states.get(drink_entity)
+                shown = state.state if state is not None else STATE_UNKNOWN
+                await self._fail(
+                    "reason_drink_not_accepted",
+                    drink=option,
+                    entity_id=drink_entity,
+                    shown=shown,
+                )
+                return False
+            return True
+        finally:
+            unsub()
+
+    async def _handle_action_fault(self, fault: _Fault, retries: int, label: str) -> str:
+        """Apply the configured fault policy to a fault that interrupted an action.
+
+        Returns _RESULT_RETRY (repeat the action), _RESULT_SKIP (go on with the
+        next action) or _RESULT_STOP (aborted or failed; status already set).
+        """
+        action = self._fault_action()
+        if action == FAULT_ACTION_FAIL:
+            await self._fail("reason_fault_during", label=label, fault=fault.description)
+            return _RESULT_STOP
+
+        if action == FAULT_ACTION_RETRY:
+            max_retries = self._max_fault_retries()
+            if max_retries and retries >= max_retries:
+                await self._fail(
+                    "reason_fault_gave_up",
+                    label=label,
+                    fault=fault.description,
+                    max_retries=max_retries,
+                )
+                return _RESULT_STOP
+
+        if not await self._wait_for_fault_clear(
+            fault.description, fault.sensors, interrupted=label, retries=retries
+        ):
+            return _RESULT_STOP
+        return _RESULT_SKIP if action == FAULT_ACTION_SKIP else _RESULT_RETRY
+
     async def _activate_and_wait(
         self, switch_entity: str, timeout: int, label: str | None
-    ) -> str:
+    ) -> str | _Fault:
         """Turn on *switch_entity* and wait until the machine has finished.
 
         Used for both the drink path (switch_entity is machine_start_switch) and
@@ -470,16 +788,19 @@ class RecipeExecutor:
         fast ON -> OFF cycles cannot be missed.
 
         Each watched entity moves ``unknown -> on -> done``: an entity that is
-        already OFF is not done; one already ON before turn_on counts as "on";
-        only an observed ON -> OFF makes it "done". The run is complete when
-        BOTH switch_entity and machine_start_switch are done (for the drink
-        path they are the same entity).
+        already OFF is not done; an auxiliary switch already ON before turn_on
+        counts as "on"; only an observed ON -> OFF makes it "done". The run is
+        complete when BOTH switch_entity and machine_start_switch are done (for
+        the drink path they are the same entity). The start switch is known to
+        be idle here (see _prepare_action), so its own ON is always awaited.
 
-        The total wait is ``timeout + COMPLETION_GRACE`` seconds. A fault sensor
-        turning on pauses the recipe until the fault is cleared.
+        The total wait is ``timeout + COMPLETION_GRACE`` seconds. When the
+        completion was observed the action is done even if a fault sensor also
+        turned on; that fault is handled before the next action.
 
-        Returns "ok", "retry" (fault cleared, repeat the action) or "stop"
-        (aborted or failed; status already set).
+        Returns "ok", "retry" (a fault was active before turn_on and has cleared:
+        nothing was started, repeat the action), a _Fault (a fault interrupted
+        the started action) or "stop" (aborted or failed; status already set).
         """
         machine_start_entity = self.config["machine_start_switch"]
         fault_sensors = list(self.config.get("fault_sensors", []))
@@ -526,7 +847,8 @@ class RecipeExecutor:
             self.hass, list(tracked) + fault_sensors, _state_listener
         )
         try:
-            # Check faults before starting
+            # A fault that appeared after _prepare_action (e.g. during the drink
+            # settle delay): nothing was started yet, so just wait and repeat.
             fault = self._get_active_fault()
             if fault:
                 cleared = await self._wait_for_fault_clear(fault)
@@ -535,12 +857,12 @@ class RecipeExecutor:
             if self._abort_requested():
                 return _RESULT_STOP
 
-            # Something already ON (e.g. machine mid-operation) counts as "on" so the
-            # upcoming OFF transition is recognised. OFF/idle stays "unknown".
-            for entity in tracked:
-                current = self.hass.states.get(entity)
+            # An auxiliary switch already ON counts as "on" so its upcoming OFF
+            # is recognised. OFF/idle stays "unknown".
+            if switch_entity != machine_start_entity:
+                current = self.hass.states.get(switch_entity)
                 if current is not None and current.state == "on":
-                    tracked[entity] = "on"
+                    tracked[switch_entity] = "on"
             _LOGGER.debug(
                 "[CRM] PRE-CHECK entity=%s tracked=%s", switch_entity, tracked,
             )
@@ -560,26 +882,27 @@ class RecipeExecutor:
                 self._abort_requested()
                 return _RESULT_STOP
 
+            if all(state == "done" for state in tracked.values()):
+                # Finished; a fault that came with it is handled before the next action.
+                return _RESULT_OK
+
             if fault_detected:
-                cleared = await self._wait_for_fault_clear(
-                    ", ".join(fault_detected), fault_entities
-                )
-                return _RESULT_RETRY if cleared else _RESULT_STOP
+                return _Fault(", ".join(fault_detected), set(fault_entities))
 
-            if outcome == "timeout":
-                if label:
-                    reason = f"Timeout after {timeout}s waiting for machine to finish '{label}'"
-                else:
-                    reason = f"Timeout after {timeout}s waiting for machine to finish"
-                await self._fail(reason)
-                return _RESULT_STOP
-
-            return _RESULT_OK
+            if label:
+                await self._fail("reason_timeout_label", timeout=timeout, label=label)
+            else:
+                await self._fail("reason_timeout", timeout=timeout)
+            return _RESULT_STOP
         finally:
             unsub()
 
     async def _wait_for_fault_clear(
-        self, fault_description: str, sensors: Iterable[str] | None = None
+        self,
+        fault_description: str,
+        sensors: Iterable[str] | None = None,
+        interrupted: str | None = None,
+        retries: int = 0,
     ) -> bool:
         """Pause the recipe until the fault is really gone.
 
@@ -588,6 +911,10 @@ class RecipeExecutor:
         The recipe resumes only when every one of those sensors reports an explicit
         "off". A sensor that went unavailable/unknown (machine lost power or
         network) keeps the recipe paused, because the fault may still be there.
+
+        *interrupted* is the label of the drink / switch run the fault interrupted
+        (None when nothing was started yet); the notification says what happens
+        to it under the fault policy. *retries* is how often it was repeated.
 
         Notifies the user. Returns True when cleared. Returns False when aborted
         (status idle) or when the configured max fault wait (minutes, 0 = forever)
@@ -602,17 +929,10 @@ class RecipeExecutor:
         )
         self._set_status(EXECUTOR_WAITING_FAULT_CLEAR)
 
-        limit_text = (
-            f"The recipe will be cancelled if it is not fixed within {max_wait_min} min."
-            if max_wait_min else ""
-        )
         await self._notify(
-            f"⚠️ Recipe paused: {self._current_recipe}\n"
-            f"Step {self._current_step}/{self._total_steps}\n"
-            f"Fault: {fault_description}\n"
-            f"Fix the issue and brewing will resume automatically."
-            + (f"\n{limit_text}" if limit_text else "")
+            self._pause_text(fault_description, interrupted, retries, max_wait_min)
         )
+        self._pause_notification_shown = True
 
         fault_sensors = list(self.config.get("fault_sensors", []))
         clear_event = asyncio.Event()
@@ -645,8 +965,9 @@ class RecipeExecutor:
                     return False
                 if outcome == "timeout":
                     await self._fail(
-                        f"Fault '{fault_description}' was not cleared within "
-                        f"{max_wait_min} min"
+                        "reason_fault_not_cleared",
+                        fault=fault_description,
+                        minutes=max_wait_min,
                     )
                     return False
         finally:
@@ -662,11 +983,56 @@ class RecipeExecutor:
             return False
         self._set_status(EXECUTOR_RUNNING)
 
+        # The pause is over: drop its notification; the push still tells the user.
+        self._dismiss_pause_notification()
         await self._notify(
-            f"✅ Fault resolved. Resuming recipe: {self._current_recipe}\n"
-            f"Step {self._current_step}/{self._total_steps}"
+            self._text(
+                "notify_resumed",
+                recipe=self._current_recipe,
+                step=self._current_step,
+                total=self._total_steps,
+            ),
+            persistent=False,
         )
         return True
+
+    def _pause_text(
+        self,
+        fault_description: str,
+        interrupted: str | None,
+        retries: int,
+        max_wait_min: int,
+    ) -> str:
+        """Return the pause notification: what happened and what happens next."""
+        lines = [
+            self._text(
+                "notify_paused",
+                recipe=self._current_recipe,
+                step=self._current_step,
+                total=self._total_steps,
+                fault=fault_description,
+            )
+        ]
+        if interrupted is None:
+            lines.append(self._text("pause_then_continue"))
+        elif self._fault_action() == FAULT_ACTION_SKIP:
+            lines.append(self._text("pause_then_skip", label=interrupted))
+        elif max_retries := self._max_fault_retries():
+            lines.append(
+                self._text(
+                    "pause_then_repeat_limited",
+                    label=interrupted,
+                    repeat=retries + 1,
+                    max_retries=max_retries,
+                )
+            )
+        else:
+            lines.append(self._text("pause_then_repeat", label=interrupted))
+        if max_wait_min:
+            lines.append(self._text("pause_time_limit", minutes=max_wait_min))
+        else:
+            lines.append(self._text("pause_no_time_limit"))
+        return "\n".join(lines)
 
     def _max_fault_wait_minutes(self) -> int:
         """Return the configured max fault wait in minutes (0 = forever)."""
@@ -676,6 +1042,33 @@ class RecipeExecutor:
         except (TypeError, ValueError):
             _LOGGER.warning("Invalid max_fault_wait %r — waiting forever", raw)
             return 0
+
+    def _fault_action(self) -> str:
+        """Return the configured fault policy (retry / skip / fail)."""
+        raw = self.config.get("fault_action")
+        if raw in FAULT_ACTIONS:
+            return raw
+        if raw not in (None, ""):
+            _LOGGER.warning(
+                "Invalid fault_action %r — using '%s'", raw, DEFAULT_FAULT_ACTION
+            )
+        return DEFAULT_FAULT_ACTION
+
+    def _max_fault_retries(self) -> int:
+        """Return how often one action may be repeated after faults (0 = unlimited)."""
+        raw = self.config.get("max_fault_retries")
+        if raw is None or raw == "":
+            return DEFAULT_MAX_FAULT_RETRIES
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = -1
+        if value < 0:
+            _LOGGER.warning(
+                "Invalid max_fault_retries %r — using %s", raw, DEFAULT_MAX_FAULT_RETRIES
+            )
+            return DEFAULT_MAX_FAULT_RETRIES
+        return value
 
     # ------------------------------------------------------------------
     # Waiting helpers (abort-aware)
@@ -725,6 +1118,36 @@ class RecipeExecutor:
     # Helpers
     # ------------------------------------------------------------------
 
+    def _offline_reason(self, entity_ids: Iterable[str]) -> _Reason | None:
+        """Return why the machine is offline, or None when all entities are usable."""
+        for entity_id in entity_ids:
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                return _Reason("reason_offline_no_state", {"entity_id": entity_id})
+            if state.state == STATE_UNAVAILABLE:
+                return _Reason("reason_offline_unavailable", {"entity_id": entity_id})
+        return None
+
+    def _double_switch_problem(self, double: bool) -> _Reason | None:
+        """Return why the configured double switch cannot set the portion, or None.
+
+        Home Assistant skips turn_on / turn_off on an unavailable entity, so the
+        machine would keep whatever portion was set before: that is an offline
+        machine. A switch without any state (removed or misconfigured) fails a
+        double portion; for a single portion it is only warned about and skipped.
+        """
+        double_entity = self.config.get("machine_double_switch")
+        if not double_entity:
+            return None
+        state = self.hass.states.get(double_entity)
+        if state is None:
+            if double:
+                return _Reason("reason_double_switch_missing", {"entity_id": double_entity})
+            return None
+        if state.state == STATE_UNAVAILABLE:
+            return _Reason("reason_offline_unavailable", {"entity_id": double_entity})
+        return None
+
     def _active_fault_sensors(self) -> list[str]:
         """Return the entity IDs of all fault sensors that are ON right now."""
         return [
@@ -741,8 +1164,32 @@ class RecipeExecutor:
                 return state.attributes.get("friendly_name", sensor_id)
         return None
 
-    async def _fail(self, reason: str) -> None:
-        """Mark recipe as failed and send notifications."""
+    def _text(self, key: str, **placeholders: object) -> str:
+        """Return a runtime text in the instance language (see messages.py)."""
+        return message(self.hass, key, **placeholders)
+
+    async def _fail(
+        self, key: str, placeholders: dict[str, object] | None = None, **kwargs: object
+    ) -> None:
+        """Mark recipe as failed and send notifications.
+
+        The reason is the message *key* with its placeholders, given as a dict
+        or as keyword arguments. It is stored, sent with the failed event and
+        notified in the instance language.
+
+        When an abort was requested (before or while the texts load), the run
+        ends as aborted instead: status idle, no failed event, no notification.
+        """
+        if self._abort_requested():
+            return
+        await async_load_messages(self.hass)
+        reason = self._text(key, **(placeholders or {}), **kwargs)
+        if self._abort_requested():
+            _LOGGER.info(
+                "Recipe '%s' was aborted; not reporting the failure: %s",
+                self._current_recipe, reason,
+            )
+            return
         _LOGGER.error(
             "Recipe '%s' failed at step %d/%d: %s",
             self._current_recipe, self._current_step, self._total_steps, reason
@@ -752,33 +1199,44 @@ class RecipeExecutor:
 
         self.hass.bus.async_fire(
             EVENT_RECIPE_FAILED,
-            {
-                "recipe": self._current_recipe,
-                "step": self._current_step,
-                "reason": reason,
-            },
+            self._event_data(step=self._current_step, reason=reason),
         )
 
         await self._notify(
-            f"☕ Recipe failed: {self._current_recipe}\n"
-            f"Step {self._current_step}/{self._total_steps}\n"
-            f"Reason: {reason}"
+            self._text(
+                "notify_failed",
+                recipe=self._current_recipe,
+                step=self._current_step,
+                total=self._total_steps,
+                reason=reason,
+            )
         )
 
-    async def _notify(self, message: str) -> None:
-        """Send persistent notification + optional mobile push. Never raises."""
-        try:
-            await self.hass.services.async_call(
-                "persistent_notification", "create",
-                {
-                    "title": "Coffee Recipe Manager",
-                    "message": message,
-                    "notification_id": f"{DOMAIN}_notification",
-                },
-                blocking=False,
-            )
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.warning("Failed to create persistent notification: %s", exc)
+    def _dismiss_notification(self) -> None:
+        """Remove the status notification (pause or failure), if any."""
+        self._pause_notification_shown = False
+        persistent_notification.async_dismiss(self.hass, NOTIFICATION_ID)
+
+    def _dismiss_pause_notification(self) -> None:
+        """Remove the status notification when it only reports a pause."""
+        if self._pause_notification_shown:
+            self._dismiss_notification()
+
+    async def _notify(self, message: str, persistent: bool = True) -> None:
+        """Send persistent notification + optional mobile push. Never raises.
+
+        With *persistent* False only the mobile push is sent.
+        """
+        if persistent:
+            self._pause_notification_shown = False
+            # Created directly (not via the service) so a later dismiss cannot
+            # overtake it.
+            try:
+                persistent_notification.async_create(
+                    self.hass, message, title=NOTIFICATION_TITLE, notification_id=NOTIFICATION_ID
+                )
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.warning("Failed to create persistent notification: %s", exc)
 
         notify_service = self.config.get("notify_service", "")
         if notify_service and notify_service != "none":
@@ -786,13 +1244,21 @@ class RecipeExecutor:
                 domain, service = notify_service.rsplit(".", 1)
                 await self.hass.services.async_call(
                     domain, service,
-                    {"title": "☕ Coffee Recipe Manager", "message": message},
+                    {"title": f"☕ {NOTIFICATION_TITLE}", "message": message},
                     blocking=False,
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning(
                     "Failed to send mobile notification via '%s': %s", notify_service, exc
                 )
+
+    def _event_data(self, **extra) -> dict:
+        """Event payload: the recipe name and key plus *extra*."""
+        return {
+            "recipe": self._current_recipe,
+            "recipe_key": self._current_recipe_key,
+            **extra,
+        }
 
     def _set_status(self, status: str) -> None:
         self._status = status

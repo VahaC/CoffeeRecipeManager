@@ -8,6 +8,7 @@ import yaml
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.coffee_recipe_manager.const import (
@@ -164,6 +165,34 @@ async def test_brew_and_abort_services(
     assert hass.states.get("sensor.coffee_recipe_manager_recipe_status").state == "idle"
 
 
+async def test_brew_service_refuses_running_recipe(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, machine: FakeMachine
+) -> None:
+    """brew_recipe for the recipe that is running fails; the run goes on."""
+    executor = hass.data[DOMAIN][setup_integration.entry_id]["executor"]
+    machine.auto = False
+    await hass.services.async_call(
+        DOMAIN, "brew_recipe", {"recipe_name": "americano"}, blocking=True
+    )
+    await wait_until(lambda: machine.turn_on_calls(START_SWITCH) == 1)
+    task = executor._task
+
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            DOMAIN, "brew_recipe", {"recipe_name": "americano"}, blocking=True
+        )
+    assert err.value.translation_key == "recipe_already_running"
+    assert str(err.value) == (
+        'Recipe "Americano" is already running. Abort it first to start it again'
+    )
+    assert executor._task is task
+    assert not task.done()
+    assert machine.turn_on_calls(START_SWITCH) == 1
+
+    await hass.services.async_call(DOMAIN, "abort_recipe", {}, blocking=True)
+    await hass.async_block_till_done()
+
+
 async def test_brew_count_survives_rename(
     hass: HomeAssistant, setup_integration: MockConfigEntry, machine: FakeMachine
 ) -> None:
@@ -294,7 +323,8 @@ async def test_reload_recipes(
     sample_recipes.write_text("recipes: [broken\n", encoding="utf-8")
     with pytest.raises(HomeAssistantError, match="could not be loaded"):
         await hass.services.async_call(DOMAIN, "reload_recipes", {}, blocking=True)
-    assert f"{DOMAIN}_recipes_file" in _notifications(hass)
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "recipes_file_unreadable")
 
     # A broken file blocks add_recipe without touching the file.
     before = sample_recipes.read_bytes()
@@ -310,4 +340,4 @@ async def test_reload_recipes(
         encoding="utf-8",
     )
     await hass.services.async_call(DOMAIN, "reload_recipes", {}, blocking=True)
-    assert f"{DOMAIN}_recipes_file" not in _notifications(hass)
+    assert issues.async_get_issue(DOMAIN, "recipes_file_unreadable") is None

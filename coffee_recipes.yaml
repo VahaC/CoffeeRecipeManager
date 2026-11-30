@@ -2,17 +2,32 @@
 # Place this file in your Home Assistant config directory
 # File: /config/coffee_recipes.yaml
 #
-# After editing, call service: coffee_recipe_manager.reload_recipes
+# After editing, call the action coffee_recipe_manager.reload_recipes to apply the
+# change at once. Otherwise the integration notices the change and reads the file
+# again before its next write (a recipe saved or deleted from the UI or a service)
+# and whenever Configure > Manage recipes is opened.
 #
 # Note: when you add, edit or delete a recipe from the UI or a service, this file
 # is rewritten and hand-written comments are lost. Before the first rewrite a
-# one-time copy is saved next to it as coffee_recipes.yaml.bak. A file with a
-# YAML syntax error is never overwritten: fix it and reload first.
+# one-time copy is saved next to it as coffee_recipes.yaml.bak. A file that
+# cannot be read (e.g. a YAML syntax error) is never overwritten: fix it first.
+# Problems are listed under Settings > Repairs.
 #
-# Available drinks (for Beko machines):
+# Example drinks (the author's Beko machine; use the options of your machine's
+# drink select entity):
 # Espresso, Americano, CafeLatte, LatteMacchiato, Ristretto, Doppio,
 # EspressoMacchiato, RistrettoBianco, FlatWhite, Cortado, IcedAmericano,
 # IcedLatte, Hotwater, HotMilk, TravelMug, Cappuccino
+#
+# Rules (a recipe that breaks one is skipped, kept in the file unchanged and
+# listed under Settings > Repairs):
+#   - a recipe needs a name and at least one step; description is optional
+#   - allowed step keys: drink, double, timeout, switch_counts, switch, switches
+#     (any other key, e.g. a typo such as "drnk", makes the recipe invalid)
+#   - every step needs an action: a drink, or a switch (switch_counts with a
+#     count of at least 1, or the legacy switch / switches); "drink: none" is no drink
+#   - switch ids must be full entity ids: switch.<object_id>
+#   - timeout: 10-3600 seconds; switch count: 0-10
 #
 # Step options (drink step):
 #   drink: <drink name>         (required for drink steps)

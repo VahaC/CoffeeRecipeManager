@@ -1,62 +1,33 @@
+# Names and descriptions of the services and their fields are in
+# translations/<language>.json, section "services".
 brew_recipe:
-  name: Brew Recipe
-  description: Start brewing a custom coffee recipe. Fails if the key is unknown. Use "List Recipes" to see available keys.
   fields:
     recipe_name:
-      name: Recipe Key
-      description: The key of the recipe (e.g. "macchiato_americano"). Use List Recipes to see all keys.
       required: true
       example: "macchiato_americano"
       selector:
         text:
 
 abort_recipe:
-  name: Abort Recipe
-  description: Stop the currently running recipe
 
 reload_recipes:
-  name: Reload Recipes
-  description: >-
-    Reload recipes from the YAML file (after manual edits). Fails if the file cannot be read;
-    recipes that fail validation are skipped and listed in a notification.
 
 add_recipe:
-  name: Add Recipe
-  description: >-
-    Add a recipe, or update it if the key already exists. Fails if a drink is not in the
-    configured drink list or the steps are invalid.
   fields:
     name:
-      name: Recipe Name
-      description: Human-readable name for the recipe
       required: true
       example: "My Morning Coffee"
       selector:
         text:
     key:
-      name: Recipe Key
-      description: >-
-        Optional key (lowercase letters, digits and underscores). Defaults to a key derived
-        from the name; pass the key of an existing recipe to update it.
       example: "my_morning_coffee"
       selector:
         text:
     description:
-      name: Description
-      description: Optional description
       example: "Latte macchiato, then extra milk froth"
       selector:
         text:
     steps:
-      name: Steps
-      description: |
-        List of steps. Each step may brew a drink, run auxiliary switches, or both
-        (the drink is brewed first, then the switches):
-        - drink: drink name (optional when the step only runs switches)
-        - double: brew a double portion (optional, default false)
-        - timeout: seconds per drink / per switch run, 10-3600 (optional, default 300)
-        - switch_counts: map of switch entity_id to how many times to run it, 0-10 (preferred)
-        Legacy formats "switch" (one entity_id) and "switches" (list) are still accepted.
       required: true
       example:
         - drink: LatteMacchiato
@@ -69,33 +40,18 @@ add_recipe:
         object:
 
 delete_recipe:
-  name: Delete Recipe
-  description: Delete a recipe by its key. Fails if the key is unknown. Use "List Recipes" to see available keys.
   fields:
     recipe_name:
-      name: Recipe Key
-      description: The key of the recipe to delete (e.g. "macchiato_americano").
       required: true
       example: "macchiato_americano"
       selector:
         text:
 
 list_recipes:
-  name: List Recipes
-  description: >-
-    List all saved recipes with their keys and steps. Shows a notification, or returns the
-    recipes as response data (keys, names, descriptions, steps) when called with a response
-    variable.
 
 get_recipe:
-  name: Get Recipe Detail
-  description: >-
-    Show full details (steps) of a single recipe in a notification, or return them as response
-    data when called with a response variable. Fails if the key is unknown.
   fields:
     recipe_name:
-      name: Recipe Key
-      description: The key of the recipe to inspect.
       required: true
       example: "macchiato_americano"
       selector:

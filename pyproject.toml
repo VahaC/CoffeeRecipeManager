@@ -10,3 +10,12 @@ ignore = ["E501"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "--timeout=60"
+
+# Coverage is measured only when pytest runs with --cov (CI: `pytest --cov --cov-report=term-missing`).
+[tool.coverage.run]
+source = ["custom_components/coffee_recipe_manager"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true

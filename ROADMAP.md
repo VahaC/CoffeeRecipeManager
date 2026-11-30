@@ -161,29 +161,30 @@ under the `error` state change.
 
 ---
 
-## 🟡 v0.4.x — Remaining
+## ✅ v0.5.0 — Brewing reliability, step editor, fault policy *(completed)*
 
-### Schedule / auto-brew
-Allow scheduling a recipe at a specific time directly from the integration,
-without needing manual HA automations.
-
-UI: Options Flow → new "Schedule" menu
-- Select recipe
-- Set time (HH:MM)
-- Days of week checkboxes
-- Enable/disable toggle
-
-Internally creates a time-based trigger via `hass.services`.
+- **Fault policy** — *When a fault interrupts a drink or switch* (repeat / skip / stop the
+  recipe) and *Maximum repeats after faults* (`max_fault_retries`, default 3, `0` =
+  unlimited). A fault that is active before an action starts only pauses the recipe.
+- **Safer brewing** — no second brew when a drink finishes together with a fault; the
+  recipe waits while the machine is busy, fails at once when it is offline, and checks
+  that the drink select really shows the selected drink before pressing Start.
+- **Step overview editor** — add, edit, delete and reorder steps, then save; steps you
+  do not open stay as they were. Switches outside the auxiliary list are kept.
+- **Recipes file** — hand edits are picked up before every write and when the recipe
+  menu opens; strict step validation; problems shown under Repairs.
+- **Entities** — Last Brew and Total Brews sensors; Select Recipe tracks the recipe by
+  key (`recipe_key` attribute); translated entity names and status states.
+- **Runtime texts in the HA language** (English, Ukrainian); `recipe_aborted` event;
+  diagnostics download.
+- **Schedule / auto-brew** shipped as an automation blueprint
+  (`blueprints/automation/coffee_recipe_manager/scheduled_brew.yaml`) instead of a
+  built-in scheduler.
+- CI against the minimum and the current Home Assistant, 90% coverage gate, Dependabot.
 
 ---
 
-## 🔴 v0.5.x — Advanced Features
-
-### Retry limit for faults
-Add `max_fault_retries` — abort instead of resuming if the same fault triggers
-more than N times during a single recipe run.
-
----
+## 🔴 v0.6.x — Advanced Features
 
 ### Recipe import / export
 - `export_recipes` service → writes `coffee_recipes_export.yaml` to HA config dir
@@ -195,7 +196,7 @@ more than N times during a single recipe run.
 ### Multi-machine support
 Refactor services to accept an optional `device_id` parameter:
 ```yaml
-service: coffee_recipe_manager.brew_recipe
+action: coffee_recipe_manager.brew_recipe
 data:
   recipe_name: morning_boost
   device_id: abc123  # optional, defaults to first machine
@@ -248,3 +249,4 @@ Built with LitElement. Registered automatically — no manual resource setup.
 | v0.3.19 | Brand logo images (`logo.png`, `logo@2x.png`) |
 | v0.3.20 | Error reason in the logbook activity log |
 | v0.4.0 | Max fault wait, options flow keeps settings, safe recipes file, service errors + response data, transliterated keys, Ukrainian UI |
+| v0.5.0 | Fault policy + repeat limit, busy/offline/drink checks, step overview editor, Repairs, diagnostics, Last Brew / Total Brews sensors, localised runtime texts, scheduled brew blueprint |

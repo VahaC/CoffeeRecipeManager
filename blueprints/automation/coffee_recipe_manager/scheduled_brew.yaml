@@ -1,0 +1,74 @@
+blueprint:
+  name: Coffee Recipe Manager - scheduled brew
+  description: >-
+    Brew a Coffee Recipe Manager recipe at a set time on the chosen days of the week.
+    An optional extra condition (for example "someone is home" or "the workday sensor is on")
+    can block the brew. The automation fails at the brew action if the recipe key is unknown,
+    so check the automation trace when a brew did not start.
+  domain: automation
+  author: VahaC
+  source_url: https://github.com/VahaC/CoffeeRecipeManager/blob/main/blueprints/automation/coffee_recipe_manager/scheduled_brew.yaml
+  homeassistant:
+    min_version: 2026.3.0
+  input:
+    recipe_key:
+      name: Recipe key
+      description: >-
+        The key of the recipe to brew (for example "morning_boost"). Use the
+        "Coffee Recipe Manager: List Recipes" action to see all keys.
+      selector:
+        text:
+    brew_time:
+      name: Time
+      description: When to start brewing.
+      default: "07:00:00"
+      selector:
+        time:
+    weekdays:
+      name: Days of the week
+      description: Brew only on these days.
+      default: [mon, tue, wed, thu, fri, sat, sun]
+      selector:
+        select:
+          multiple: true
+          mode: list
+          options:
+            - label: Monday
+              value: mon
+            - label: Tuesday
+              value: tue
+            - label: Wednesday
+              value: wed
+            - label: Thursday
+              value: thu
+            - label: Friday
+              value: fri
+            - label: Saturday
+              value: sat
+            - label: Sunday
+              value: sun
+    extra_conditions:
+      name: Extra condition (optional)
+      description: >-
+        Additional conditions that must all pass for the brew to start. Leave empty to
+        brew every time.
+      default: []
+      selector:
+        condition:
+
+mode: single
+
+triggers:
+  - trigger: time
+    at: !input brew_time
+
+conditions:
+  - condition: time
+    weekday: !input weekdays
+  - condition: and
+    conditions: !input extra_conditions
+
+actions:
+  - action: coffee_recipe_manager.brew_recipe
+    data:
+      recipe_name: !input recipe_key

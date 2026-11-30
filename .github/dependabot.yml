@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # requirements_test.txt in the repository root. The minimum-version pins in
+  # .github/requirements_test_min.txt are deliberately not tracked.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly

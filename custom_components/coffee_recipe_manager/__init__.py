@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import copy
 import logging
-from typing import Any
+import os
+from typing import Any, NoReturn
 
 import voluptuous as vol
 from homeassistant.components import persistent_notification
@@ -16,18 +17,23 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 
 from .const import (
     CONF_DRINK_OPTIONS,
+    CONF_FAULT_ACTION,
     CONF_FAULT_SENSORS,
     CONF_MACHINE_DOUBLE_SWITCH,
     CONF_MACHINE_DRINK_SELECT,
     CONF_MACHINE_START_SWITCH,
+    CONF_MAX_FAULT_RETRIES,
     CONF_MAX_FAULT_WAIT,
     CONF_NOTIFY_SERVICE,
     CONF_RECIPES_FILE,
     DEFAULT_DRINK_SELECT,
+    DEFAULT_FAULT_ACTION,
     DEFAULT_FAULT_SENSORS,
+    DEFAULT_MAX_FAULT_RETRIES,
     DEFAULT_MAX_FAULT_WAIT,
     DEFAULT_RECIPES_FILE,
     DEFAULT_START_SWITCH,
@@ -42,7 +48,8 @@ from .const import (
 )
 from .executor import RecipeExecutor
 from .formatting import format_recipe
-from .storage import STEP_SCHEMA, RecipeStorage, recipe_key_from_name
+from .messages import message
+from .storage import STEP_SCHEMA, RecipeFileError, RecipeStorage, recipe_key_from_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,7 +65,10 @@ ALL_SERVICES = (
     SERVICE_GET_RECIPE,
 )
 
-NOTIFICATION_TITLE = "Coffee Recipe Manager"
+# Persistent notification older versions used for recipes-file problems (now Repairs).
+LEGACY_RECIPES_FILE_NOTIFICATION = f"{DOMAIN}_recipes_file"
+ISSUE_RECIPES_FILE = "recipes_file_unreadable"
+ISSUE_INVALID_RECIPES = "invalid_recipes"
 
 
 def _opt(config: dict[str, Any], key: str, default: Any) -> Any:
@@ -91,6 +101,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "fault_sensors": _opt(config, CONF_FAULT_SENSORS, DEFAULT_FAULT_SENSORS),
             "notify_service": _opt(config, CONF_NOTIFY_SERVICE, "none"),
             "max_fault_wait": int(_opt(config, CONF_MAX_FAULT_WAIT, DEFAULT_MAX_FAULT_WAIT)),
+            "fault_action": _opt(config, CONF_FAULT_ACTION, DEFAULT_FAULT_ACTION),
+            "max_fault_retries": int(
+                _opt(config, CONF_MAX_FAULT_RETRIES, DEFAULT_MAX_FAULT_RETRIES)
+            ),
         },
     )
 
@@ -113,8 +127,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             executor.on_state_change()
 
     storage.on_recipes_changed = _on_recipes_changed
+    # Repairs follow every load (also a failed one), save and delete.
+    storage.on_status_changed = lambda: _sync_storage_issues(hass, storage)
 
-    _report_storage_problems(hass, storage)
+    persistent_notification.async_dismiss(hass, LEGACY_RECIPES_FILE_NOTIFICATION)
+    _sync_storage_issues(hass, storage)
 
     # Register services (only once)
     if not hass.services.has_service(DOMAIN, SERVICE_BREW_RECIPE):
@@ -134,6 +151,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         storage: RecipeStorage | None = data.get("storage")
         if storage is not None:
             storage.on_recipes_changed = None
+            storage.on_status_changed = None
+        _delete_storage_issues(hass)
         executor: RecipeExecutor | None = data.get("executor")
         if executor:
             await executor.abort()
@@ -168,33 +187,55 @@ def _migrate_brew_count(executor: RecipeExecutor, storage: RecipeStorage) -> Non
     )
 
 
-def _report_storage_problems(hass: HomeAssistant, storage: RecipeStorage) -> str | None:
-    """Notify about a broken recipes file or skipped recipes; return the message, if any."""
-    lines: list[str] = []
+def _sync_storage_issues(hass: HomeAssistant, storage: RecipeStorage) -> None:
+    """Show recipes-file problems under Repairs; remove an issue once it is fixed."""
     if storage.load_error:
-        lines.append(f"The recipes file could not be loaded: {storage.load_error}")
-    if storage.invalid_recipes:
-        lines.append("These recipes were skipped because they are invalid:")
-        lines.extend(
-            f"- `{key}`: {reason}" for key, reason in storage.invalid_recipes.items()
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE_RECIPES_FILE,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_RECIPES_FILE,
+            translation_placeholders={
+                "file": os.path.basename(storage.filepath),
+                "path": storage.filepath,
+                "error": storage.load_error_detail or storage.load_error,
+            },
         )
-    if not lines:
-        persistent_notification.async_dismiss(hass, f"{DOMAIN}_recipes_file")
-        return None
-    message = "\n".join(lines)
-    _LOGGER.warning("Recipe file problems: %s", message)
-    persistent_notification.async_create(
-        hass,
-        message,
-        title=NOTIFICATION_TITLE,
-        notification_id=f"{DOMAIN}_recipes_file",
-    )
-    return message
+    else:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_RECIPES_FILE)
+
+    if storage.invalid_recipes:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE_INVALID_RECIPES,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_INVALID_RECIPES,
+            translation_placeholders={
+                "file": os.path.basename(storage.filepath),
+                "count": str(len(storage.invalid_recipes)),
+                "recipes": "\n".join(
+                    f"- `{key}`: {reason}"
+                    for key, reason in storage.invalid_recipes.items()
+                ),
+            },
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_INVALID_RECIPES)
+
+
+def _delete_storage_issues(hass: HomeAssistant) -> None:
+    """Remove the recipes-file issues (the entry is unloaded)."""
+    ir.async_delete_issue(hass, DOMAIN, ISSUE_RECIPES_FILE)
+    ir.async_delete_issue(hass, DOMAIN, ISSUE_INVALID_RECIPES)
 
 
 def _available_keys(storage: RecipeStorage) -> str:
     keys = storage.get_recipe_names()
-    return ", ".join(keys) if keys else "(no recipes)"
+    return ", ".join(keys) if keys else "—"
 
 
 def _recipe_response(key: str, recipe: dict[str, Any]) -> dict[str, Any]:
@@ -214,16 +255,14 @@ def _register_services(hass: HomeAssistant) -> None:
         entry_id = _get_first_entry_id(hass)
         if not entry_id:
             raise ServiceValidationError(
-                "Coffee Recipe Manager is not set up: no loaded config entry"
+                translation_domain=DOMAIN, translation_key="not_set_up"
             )
         return entry_id, hass.data[DOMAIN][entry_id]
 
     def _require_recipe(storage: RecipeStorage, key: str) -> dict[str, Any]:
         recipe = storage.get_recipe(key)
         if not recipe:
-            raise ServiceValidationError(
-                f"Recipe '{key}' not found. Available keys: {_available_keys(storage)}"
-            )
+            _raise_recipe_not_found(storage, key)
         return recipe
 
     async def handle_brew_recipe(call: ServiceCall) -> None:
@@ -246,10 +285,11 @@ def _register_services(hass: HomeAssistant) -> None:
         _, data = _entry_data()
         storage: RecipeStorage = data["storage"]
         await storage.load()
-        _report_storage_problems(hass, storage)
         if storage.load_error:
             raise HomeAssistantError(
-                f"Recipes file could not be loaded: {storage.load_error}"
+                translation_domain=DOMAIN,
+                translation_key="recipes_file_not_loaded",
+                translation_placeholders={"error": storage.load_error},
             )
         _migrate_brew_count(data["executor"], storage)
         _LOGGER.info("Recipes reloaded")
@@ -264,8 +304,9 @@ def _register_services(hass: HomeAssistant) -> None:
         key = call.data.get("key") or recipe_key_from_name(recipe_name)
         if not key:
             raise ServiceValidationError(
-                f"Cannot derive a recipe key from the name '{recipe_name}'. "
-                "Pass an explicit 'key' (lowercase letters, digits and underscores)."
+                translation_domain=DOMAIN,
+                translation_key="no_recipe_key",
+                translation_placeholders={"name": recipe_name},
             )
 
         recipe = {
@@ -280,14 +321,24 @@ def _register_services(hass: HomeAssistant) -> None:
             invalid = RecipeStorage.validate_drinks(recipe, allowed)
             if invalid:
                 raise ServiceValidationError(
-                    f"Recipe '{recipe_name}' uses drinks not configured for this machine: "
-                    f"{', '.join(invalid)}. Allowed: {', '.join(allowed)}"
+                    translation_domain=DOMAIN,
+                    translation_key="drinks_not_configured",
+                    translation_placeholders={
+                        "name": recipe_name,
+                        "drinks": ", ".join(str(drink) for drink in invalid),
+                        "allowed": ", ".join(allowed),
+                    },
                 )
 
-        if not await storage.save_recipe(key, recipe):
+        try:
+            saved = await storage.save_recipe(key, recipe)
+        except RecipeFileError as err:
+            _raise_file_error(err)
+        if not saved:
             raise ServiceValidationError(
-                f"Recipe '{recipe_name}' failed validation and was not saved; "
-                "see the Home Assistant log for details"
+                translation_domain=DOMAIN,
+                translation_key="recipe_invalid",
+                translation_placeholders={"name": recipe_name},
             )
         _LOGGER.info("Recipe '%s' saved as '%s'", recipe_name, key)
 
@@ -296,10 +347,12 @@ def _register_services(hass: HomeAssistant) -> None:
         _, data = _entry_data()
         storage: RecipeStorage = data["storage"]
         key = call.data["recipe_name"]
-        if not await storage.delete_recipe(key):
-            raise ServiceValidationError(
-                f"Recipe '{key}' not found. Available keys: {_available_keys(storage)}"
-            )
+        try:
+            deleted = await storage.delete_recipe(key)
+        except RecipeFileError as err:
+            _raise_file_error(err)
+        if not deleted:
+            _raise_recipe_not_found(storage, key)
 
     async def handle_list_recipes(call: ServiceCall) -> ServiceResponse:
         """Service: list_recipes — return all recipes or show them in a notification."""
@@ -315,13 +368,16 @@ def _register_services(hass: HomeAssistant) -> None:
             }
 
         if not recipes:
-            msg = "No recipes found."
+            msg = message(hass, "text_no_recipes")
         else:
             msg = "\n\n".join(
                 format_recipe(r, key, hass, heading="####") for key, r in recipes.items()
             )
         persistent_notification.async_create(
-            hass, msg, title="Coffee Recipes", notification_id=f"{DOMAIN}_list"
+            hass,
+            msg,
+            title=message(hass, "title_recipe_list"),
+            notification_id=f"{DOMAIN}_list",
         )
         return None
 
@@ -338,7 +394,7 @@ def _register_services(hass: HomeAssistant) -> None:
         persistent_notification.async_create(
             hass,
             format_recipe(recipe, key, hass),
-            title="Coffee Recipe Detail",
+            title=message(hass, "title_recipe_detail"),
             notification_id=f"{DOMAIN}_detail_{key}",
         )
         return None
@@ -382,6 +438,22 @@ def _register_services(hass: HomeAssistant) -> None:
         schema=recipe_key_schema,
         supports_response=SupportsResponse.OPTIONAL,
     )
+
+
+def _raise_recipe_not_found(storage: RecipeStorage, key: str) -> NoReturn:
+    raise ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key="recipe_not_found",
+        translation_placeholders={"key": key, "available": _available_keys(storage)},
+    )
+
+
+def _raise_file_error(err: RecipeFileError) -> NoReturn:
+    raise HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="recipes_file_error",
+        translation_placeholders={"error": str(err)},
+    ) from err
 
 
 def _get_first_entry_id(hass: HomeAssistant) -> str | None:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN
@@ -15,6 +15,7 @@ def recipe_manager_device_info(entry: ConfigEntry) -> DeviceInfo:
         name="Coffee Recipe Manager",
         manufacturer="VahaC",
         model="Recipe Manager",
+        entry_type=DeviceEntryType.SERVICE,
     )
 
 

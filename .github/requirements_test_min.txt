@@ -1,0 +1,6 @@
+# Oldest Home Assistant release this integration supports (hacs.json "homeassistant": "2026.3.0").
+# 0.13.317 is the first pytest-homeassistant-custom-component release on the 2026.3 line
+# (it pins homeassistant==2026.3.1; there is no release for 2026.3.0 itself).
+# Kept out of the repository root on purpose so Dependabot does not bump it: change this pin
+# only together with the minimum version in hacs.json.
+pytest-homeassistant-custom-component==0.13.317

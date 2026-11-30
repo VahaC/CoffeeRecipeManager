@@ -4,6 +4,142 @@ All notable changes to Coffee Recipe Manager are documented here.
 
 ---
 
+## [0.5.0] — 2026-11-30
+
+Brewing reliability, a new step editor, fault policy settings and runtime texts in the
+Home Assistant language.
+
+### Upgrade notes
+
+- **Stricter step validation** — a step with an unknown key (a typo such as `drnk`), a
+  step that does nothing (no drink and no switch with a count of at least 1) or a switch
+  id that is not `switch.<object_id>` now makes the whole recipe invalid. Such a recipe
+  is skipped, kept in the file unchanged and listed under **Settings → Repairs**. A
+  recipe that loaded in 0.4.0 can show up as invalid after the upgrade.
+- **Fault repeats are limited to 3 by default** — in 0.4.0 a drink or switch run
+  interrupted by a fault was repeated without limit. Set **Maximum repeats after
+  faults** to `0` in Machine settings to keep the old behaviour.
+- **Failure reasons follow the Home Assistant language** — the status sensor's `error`
+  attribute, the `reason` of the `coffee_recipe_manager_recipe_failed` event and the
+  logbook are in Ukrainian on a Ukrainian instance. Reasons now quote names with double
+  quotes (`Drink "Latte" not found ...`). Automations that match the reason text need
+  updating.
+- **Recipes-file problems moved to Repairs** — an unreadable file or invalid recipes
+  are reported as Repairs issues instead of a persistent notification. The old
+  notification is removed on the first start.
+- **A busy or offline machine fails differently** — a recipe now waits for a drink
+  started on the machine itself to finish, and fails at once when the machine's
+  entities are unavailable (see Fixed).
+- **Brew Selected Recipe raises an error** when there is no recipe to brew instead of
+  doing nothing.
+- **Starting the running recipe again is refused** — pressing Brew or calling
+  `brew_recipe` for the recipe that is already running or paused raises an error. In
+  0.4.0 it restarted the recipe. Starting a different recipe still replaces the
+  current one.
+- Service names in Developer Tools are now sentence case ("Brew recipe"), taken from
+  the translations.
+
+### Fixed
+
+- **No second brew after a fault** — a drink that finished at the same moment a fault
+  sensor turned on was brewed again once the fault cleared. A completed drink now
+  counts as done; the fault is handled before the next action.
+- **A fault blip no longer repeats a drink the machine kept pouring** — if the start
+  switch is still ON when the fault clears, the recipe waits for that drink or switch
+  run to finish instead of starting it again, and no repeat is counted.
+- **Unavailable double switch** — a drink step fails at once instead of silently
+  brewing the wrong portion; if the configured double switch no longer exists, steps
+  that ask for a double fail.
+- **Abort that coincides with a failure** ends cleanly as aborted, without a failure
+  notification.
+- **A busy machine is no longer taken for our own step** — if the start switch is
+  already ON when an action is about to start (a drink started on the machine, or a
+  drink still pouring after an abort), the recipe waits for it to finish instead of
+  counting that cycle as its own step. If the machine stays busy longer than the step
+  timeout, the recipe fails with a "still busy" reason.
+- **Offline machine fails at once** — when an entity the next action needs (drink
+  select, start switch or the auxiliary switch) is unavailable or has no state, the
+  recipe fails right away with a "Machine is offline" reason instead of waiting for the
+  step timeout.
+- **Drink selection is confirmed** — after selecting a drink the integration waits up
+  to 10 s until the select entity shows it. Otherwise the recipe fails and Start is
+  not pressed.
+- **Hand edits of the recipes file are no longer lost** — before every write, and when
+  **Manage recipes** is opened, the integration checks whether the file changed on disk
+  and reloads it first. A hand edit that breaks the file blocks the write, so nothing is
+  overwritten. Edits are detected by the file's content, and a file that suddenly holds
+  no recipes is read again after half a second, so an editor caught in the middle of
+  saving does not wipe the other recipes.
+- **Editing a step keeps its other switches** — switches a step uses that are not in the
+  configured **Auxiliary switches** list were dropped silently. They are now shown in the
+  step form; set the count to 0 to remove one.
+- **Broken file reported up front** — an unreadable recipes file is reported when
+  **Manage recipes** is opened, not after a whole recipe was typed in. Adding a recipe
+  whose key is used by an invalid recipe kept in the file is refused.
+- **Labels for all auxiliary switch fields** — fields beyond the 10th had no label. Up to
+  20 auxiliary switches are supported, all labelled; setup refuses more.
+- **Abort clears the old error text** — after an abort the status sensor's `error`
+  attribute is empty.
+- **Select Recipe keeps the selection by key** — renaming the selected recipe keeps it
+  selected, and two recipes with the same name are shown as `Name (key)` so both can be
+  picked.
+- **Brew Selected Recipe** shows an error when there is nothing to brew (it used to do
+  nothing).
+- The link in the header of a generated recipes file pointed to a non-existent
+  repository.
+
+### Added
+
+- **Fault policy** — two new settings in setup (Fault sensors step) and in Machine
+  settings: **When a fault interrupts a drink or switch** (repeat it, skip it and go on,
+  or stop the recipe) and **Maximum repeats after faults** (default 3, 0 = unlimited).
+  A fault that is already active before an action starts only pauses the recipe and is
+  not counted as a repeat.
+- **Step overview in the recipe editor** — after the name and description you see the
+  list of steps and choose **Save recipe**, **Add a step at the end**, or edit, delete,
+  move up or move down the selected step. Nothing is written until you save, and steps
+  you do not open are saved exactly as they were.
+- **Notification service dropdown** — lists the registered `notify.*` services; a
+  custom value can still be typed.
+- **Last Brew** (timestamp, attribute `recipe`) and **Total Brews** sensors.
+- `recipe_key` attribute on Select Recipe.
+- `coffee_recipe_manager_recipe_aborted` event (also in the logbook); every event now
+  also carries `recipe_key`.
+- **Repairs issues** for an unreadable recipes file and for invalid recipes. They are
+  kept in sync with the file and removed once the problem is fixed.
+- **Diagnostics** download for the config entry (settings with the notify service
+  redacted, recipes, recipes-file problems, executor state, brew statistics, machine
+  entity states).
+- **Runtime texts in the Home Assistant language** (English, Ukrainian): notifications,
+  failure reasons, logbook lines, service errors, service names and descriptions.
+  Entity names and the status sensor's states are translated too; entity IDs are
+  unchanged.
+- **Scheduled brewing blueprint**
+  (`blueprints/automation/coffee_recipe_manager/scheduled_brew.yaml`): recipe key, time,
+  days of the week and an optional extra condition. It replaces the built-in scheduler
+  planned in the roadmap.
+- CI runs the tests against the minimum supported Home Assistant (2026.3.x) and the
+  current one, with a 90% coverage gate; Dependabot keeps actions and test requirements
+  up to date. Test suite: 269 tests.
+
+### Changed
+
+- **Pause notification says what happens next** — it names the fault and, according to
+  the fault policy, whether a drink or switch run the machine stopped will be repeated
+  (with the repeat count) or skipped, and the time limit. It is removed when the recipe
+  resumes, completes or is aborted; the "resumed" message goes to the mobile push only.
+  A failure notification stays until you dismiss it or the next recipe starts.
+- **Name taken while adding a recipe** — when a new recipe's name is taken in the file
+  while you are entering its steps, the editor asks for another name and keeps the
+  steps instead of closing.
+- Workflows run on pushes to `main` and on pull requests only.
+- `iot_class` is `calculated`.
+- The duplicate `icon.png` / `icon@2x.png` in the integration folder were removed; the
+  images in `brand/` are used.
+- The unused `machine_work_state` constant was removed.
+
+---
+
 ## [0.4.0] — 2026-11-30
 
 Reliability and data-safety release. Service calls that used to fail silently now
