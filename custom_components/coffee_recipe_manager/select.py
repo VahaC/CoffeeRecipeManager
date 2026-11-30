@@ -7,11 +7,15 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import DOMAIN
+from .entity import CoffeeRecipeManagerEntity
 from .storage import RecipeStorage
 
 _LOGGER = logging.getLogger(__name__)
+
+NO_RECIPES_OPTION = "— no recipes —"
 
 
 async def async_setup_entry(
@@ -27,30 +31,46 @@ async def async_setup_entry(
     hass.data[DOMAIN][entry.entry_id]["recipe_select"] = entity
 
 
-class CoffeeRecipeSelect(SelectEntity):
-    """Dropdown to pick which recipe to brew."""
+class CoffeeRecipeSelect(CoffeeRecipeManagerEntity, SelectEntity, RestoreEntity):
+    """Dropdown to pick which recipe to brew; remembers the choice across restarts."""
 
-    _attr_has_entity_name = True
     _attr_name = "Select Recipe"
     _attr_icon = "mdi:coffee-outline"
 
     def __init__(self, entry: ConfigEntry, storage: RecipeStorage) -> None:
-        self._entry = entry
+        super().__init__(entry)
         self._storage = storage
         self._attr_unique_id = f"{entry.entry_id}_recipe_select"
         self._current_option: str | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the last selected recipe if it still exists."""
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if (
+            last_state is not None
+            and last_state.state != NO_RECIPES_OPTION
+            and last_state.state in self._recipe_names()
+        ):
+            self._current_option = last_state.state
 
     # ------------------------------------------------------------------
 
     def reload_options(self) -> None:
         """Re-read recipe list from storage and refresh entity."""
+        if self.hass is None:
+            # Not added yet: the first state write will pick up the current recipes.
+            return
         self.schedule_update_ha_state()
+
+    def _recipe_names(self) -> list[str]:
+        return [r["name"] for r in self._storage.recipes.values()]
 
     @property
     def options(self) -> list[str]:
-        names = [r["name"] for r in self._storage.recipes.values()]
+        names = self._recipe_names()
         if not names:
-            return ["— no recipes —"]
+            return [NO_RECIPES_OPTION]
         return names
 
     @property
@@ -71,12 +91,3 @@ class CoffeeRecipeSelect(SelectEntity):
             if data["name"] == target:
                 return key
         return None
-
-    @property
-    def device_info(self) -> dict:
-        return {
-            "identifiers": {(DOMAIN, self._entry.entry_id)},
-            "name": "Coffee Recipe Manager",
-            "manufacturer": "VahaC",
-            "model": "Recipe Manager",
-        }

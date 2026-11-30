@@ -7,9 +7,12 @@
         "data": {
           "machine_drink_select": "Drink select entity",
           "machine_start_switch": "Start switch entity",
-          "machine_work_state": "Work state sensor entity",
           "machine_double_switch": "Double shot switch (optional)",
           "auxiliary_switches": "Auxiliary switches (milk, hot water, espresso)"
+        },
+        "data_description": {
+          "machine_double_switch": "Leave empty if your machine has no separate double-portion switch.",
+          "auxiliary_switches": "Switches a recipe step can run a number of times, e.g. milk frothing or an extra espresso shot."
         }
       },
       "drinks": {
@@ -21,9 +24,13 @@
       },
       "faults": {
         "title": "Fault Sensors",
-        "description": "Select all binary sensors that indicate machine faults. Recipe will stop if any of these turn ON.",
+        "description": "Select all binary sensors that indicate machine faults. A running recipe pauses while any of them is ON and continues once it clears.",
         "data": {
-          "fault_sensors": "Fault sensors"
+          "fault_sensors": "Fault sensors",
+          "max_fault_wait": "Maximum wait for a fault to clear"
+        },
+        "data_description": {
+          "max_fault_wait": "Minutes to wait before the recipe is stopped with an error. 0 = wait forever."
         }
       },
       "notify": {
@@ -31,9 +38,16 @@
         "description": "Configure notifications and where to store recipes.\n\nFor mobile push, enter the full service name e.g. `notify.mobile_app_my_phone`. Leave as `none` to disable.",
         "data": {
           "notify_service": "Mobile notification service (or 'none')",
-          "recipes_file": "Recipes YAML filename (relative to HA config dir)"
+          "recipes_file": "Recipes YAML file name"
+        },
+        "data_description": {
+          "recipes_file": "A file name ending in .yaml or .yml, stored in the Home Assistant config folder, e.g. coffee_recipes.yaml. Folders and paths are not allowed."
         }
       }
+    },
+    "error": {
+      "entity_not_found": "This entity was not found in Home Assistant. Check that the integration of your coffee machine is loaded and pick an existing entity.",
+      "invalid_recipes_file": "Enter a bare file name ending in .yaml or .yml (e.g. coffee_recipes.yaml), without folders, \"..\" or an absolute path."
     },
     "abort": {
       "single_instance_allowed": "Only one Coffee Recipe Manager instance is allowed."
@@ -54,11 +68,16 @@
         "data": {
           "machine_drink_select": "Drink select entity",
           "machine_start_switch": "Start switch entity",
-          "machine_work_state": "Work state sensor entity",
-          "machine_double_switch": "Double shot switch",
+          "machine_double_switch": "Double shot switch (optional)",
           "fault_sensors": "Fault sensors",
+          "max_fault_wait": "Maximum wait for a fault to clear",
           "notify_service": "Mobile notification service (or 'none')",
           "auxiliary_switches": "Auxiliary switches (milk, hot water, espresso)"
+        },
+        "data_description": {
+          "machine_double_switch": "Leave empty if your machine has no separate double-portion switch.",
+          "max_fault_wait": "Minutes to wait before the recipe is stopped with an error. 0 = wait forever.",
+          "notify_service": "Full service name, e.g. notify.mobile_app_my_phone. Enter 'none' to disable."
         }
       },
       "machine_drinks": {
@@ -113,7 +132,8 @@
           "switch_count_6": "{sw_name_6}",
           "switch_count_7": "{sw_name_7}",
           "switch_count_8": "{sw_name_8}",
-          "switch_count_9": "{sw_name_9}"
+          "switch_count_9": "{sw_name_9}",
+          "timeout": "How long to wait for this step to finish before the recipe stops with an error."
         }
       },
       "recipe_edit_select": {
@@ -125,7 +145,7 @@
       },
       "recipe_edit": {
         "title": "Edit Recipe: {recipe_key}",
-        "description": "Update the recipe name and description. Next you will re-enter steps one by one.",
+        "description": "Update the recipe name and description. Next you will re-enter steps one by one. The recipe key stays the same.",
         "data": {
           "name": "Recipe name",
           "description": "Description (optional)"
@@ -140,14 +160,17 @@
       }
     },
     "error": {
-      "recipe_save_failed": "Failed to save recipe.",
-      "switch_entity_required": "Select at least one switch entity.",
-      "entity_not_found": "One or more selected entities were not found in Home Assistant.",
-      "step_no_action": "At least one action is required: select a drink or set a switch count ≥ 1."
+      "entity_not_found": "This entity was not found in Home Assistant. Check that the integration of your coffee machine is loaded and pick an existing entity.",
+      "step_no_action": "At least one action is required: select a drink or set a switch count ≥ 1.",
+      "invalid_recipe_name": "The name must contain at least one letter or digit.",
+      "recipe_exists": "A recipe with this name already exists. Choose another name or edit the existing recipe."
     },
     "abort": {
       "no_recipes": "No recipes found. Add one first.",
-      "recipe_save_failed": "Failed to save recipe — check the steps format.",
+      "recipe_save_failed": "Failed to save recipe — check the steps format. See the Home Assistant log for details.",
+      "recipe_exists": "A recipe with this name was added in the meantime. Nothing was saved.",
+      "recipe_not_found": "This recipe no longer exists. Nothing was deleted.",
+      "recipes_file_error": "The recipes file could not be read or written, so nothing was changed. Fix the YAML file (see the Home Assistant log for the error), then run the coffee_recipe_manager.reload_recipes action and try again.",
       "invalid_drink_in_recipe": "Recipe contains drinks not supported by this machine. Check the configured drink list."
     }
   }

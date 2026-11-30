@@ -4,6 +4,75 @@ All notable changes to Coffee Recipe Manager are documented here.
 
 ---
 
+## [0.4.0] — 2026-11-30
+
+Reliability and data-safety release. Service calls that used to fail silently now
+raise errors, so automations relying on the old behaviour will see failures.
+
+### Fixed
+
+- **Saving a recipe no longer wipes machine settings** — adding, editing or deleting a
+  recipe in the options flow replaced all stored options with an empty set, and
+  "Machine settings" and "Available drinks" overwrote each other. Settings pages now
+  merge into the existing options and recipe actions leave them untouched (and no
+  longer reload the integration, which used to abort a running recipe).
+- **Recipes file is never destroyed** — a YAML file that fails to parse is not
+  overwritten: saving is refused until the file is fixed and reloaded. Recipes that
+  fail validation stay in the file instead of being dropped by the next save. Writes
+  are atomic, and a one-time `<file>.bak` copy is made before the integration first
+  rewrites the file.
+- **Non-Latin recipe names** — keys are now transliterated (`Ранкова кава` →
+  `rankova_kava`). Previously every Cyrillic name produced an empty key, so such
+  recipes overwrote each other. Adding a recipe whose key already exists is refused
+  in the UI.
+- **Two recipes running at once** — starting a recipe while another was paused on a
+  fault left both running. Any unfinished run is now stopped first, and concurrent
+  brew/abort calls are serialised.
+- **Abort is honoured before every machine command** — a recipe aborted during the
+  settle pause no longer presses Start afterwards.
+- **Drink steps use the ON → OFF completion model** — the listener is registered
+  before Start is pressed and a step completes only after the start switch is seen
+  going ON and then OFF; an `unavailable → off` change no longer counts.
+- **`add_recipe` service accepts switch steps** — `switch_counts` and the legacy
+  `switch` / `switches` formats were rejected by the service schema.
+- File I/O no longer blocks the Home Assistant event loop.
+- Setup error `entity_not_found` now has a translation; optional entity fields can be
+  left empty in "Machine settings".
+- Documentation and issue tracker links in the manifest point to the real repository.
+- **A paused recipe no longer resumes when a fault sensor goes unavailable** — only an
+  explicit `off` from every sensor that reported the fault counts as "fault cleared".
+  If the machine drops off the network during the pause, the recipe stays paused
+  (until **Max fault wait** runs out) instead of sending commands to an offline machine.
+- **Renaming a recipe keeps its brew count** — counts are stored by recipe key; the
+  `brew_count` attribute still shows recipe names. Existing counts are converted
+  automatically on the first start.
+
+### Added
+
+- **Max fault wait** option (minutes, default 30, 0 = wait forever) — if a fault is not
+  cleared in time the recipe fails with a notification instead of waiting forever.
+- `list_recipes` and `get_recipe` can return response data (`response_variable`).
+- `add_recipe` takes an optional explicit `key`.
+- The selected recipe survives restarts and reloads.
+- A notification lists problems found in the recipes file on startup and reload.
+- Recipe started / completed entries in the logbook.
+- Ukrainian UI translation.
+- Test suite (110 tests) and GitHub Actions for hassfest, HACS, ruff and pytest.
+
+### Changed
+
+- New integration icon: a cup seen from above inside a three-step progress ring,
+  readable at small sizes on both light and dark themes.
+- `brew_recipe`, `delete_recipe`, `get_recipe` and `add_recipe` raise an error for an
+  unknown recipe key or invalid data instead of only logging it.
+- The unused work state sensor field is removed from setup and options.
+- Default step timeout is 300 s everywhere.
+- "View Selected Recipe" and "Edit Recipes" buttons moved to the diagnostic /
+  configuration sections of the device page (entity IDs unchanged).
+- `hacs.json` requires Home Assistant 2026.3.0 or newer.
+
+---
+
 ## [0.3.20] — 2026-03-05
 
 ### Added

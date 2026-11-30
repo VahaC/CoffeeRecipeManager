@@ -1,7 +1,6 @@
 """Constants for Coffee Recipe Manager."""
 
 DOMAIN = "coffee_recipe_manager"
-VERSION = "0.3.17"
 
 # Config keys
 CONF_MACHINE_DRINK_SELECT = "machine_drink_select"
@@ -13,16 +12,19 @@ CONF_NOTIFY_SERVICE = "notify_service"
 CONF_RECIPES_FILE = "recipes_file"
 CONF_DRINK_OPTIONS = "drink_options"
 CONF_AUXILIARY_SWITCHES = "auxiliary_switches"
+CONF_MAX_FAULT_WAIT = "max_fault_wait"
 
 # Defaults
 DEFAULT_DRINK_SELECT = "select.coffee_machine_drink_set"
 DEFAULT_START_SWITCH = "switch.coffee_machine_start"
-DEFAULT_WORK_STATE = "sensor.coffee_machine_work_state"
-DEFAULT_DOUBLE_SWITCH = "switch.coffee_machine_double"
-DEFAULT_STANDBY_STATE = "standby"
-DEFAULT_STEP_TIMEOUT = 120  # seconds
-DEFAULT_START_TIMEOUT = 30  # seconds to wait for machine to leave standby after start command
+DEFAULT_STEP_TIMEOUT = 300  # seconds, per drink / per switch run
+DEFAULT_MAX_FAULT_WAIT = 30  # minutes to wait for a fault to clear; 0 = wait forever
 DEFAULT_RECIPES_FILE = "coffee_recipes.yaml"
+
+# Limits
+MIN_STEP_TIMEOUT = 10  # seconds
+MAX_STEP_TIMEOUT = 3600  # seconds
+MAX_SWITCH_COUNT = 10  # max repeats of one auxiliary switch in a step
 
 DEFAULT_AUXILIARY_SWITCHES: list[str] = [
     "switch.coffee_machine_milkfrothing",
@@ -38,7 +40,6 @@ DEFAULT_FAULT_SENSORS = [
     "binary_sensor.coffee_machine_fault_watertank_misplaced",
     "binary_sensor.coffee_machine_fault_blocking",
     "binary_sensor.coffee_machine_fault_heating_fault",
-    "binary_sensor.coffee_machine_fault_milkcup_missing",
     "binary_sensor.coffee_machine_fault_nic_fault",
 ]
 
@@ -71,6 +72,11 @@ EXECUTOR_COMPLETED = "completed"
 # Services
 SERVICE_BREW_RECIPE = "brew_recipe"
 SERVICE_ABORT_RECIPE = "abort_recipe"
+SERVICE_RELOAD_RECIPES = "reload_recipes"
+SERVICE_ADD_RECIPE = "add_recipe"
+SERVICE_DELETE_RECIPE = "delete_recipe"
+SERVICE_LIST_RECIPES = "list_recipes"
+SERVICE_GET_RECIPE = "get_recipe"
 
 # Events
 EVENT_RECIPE_STARTED = f"{DOMAIN}_recipe_started"
@@ -82,7 +88,6 @@ EVENT_STEP_STARTED = f"{DOMAIN}_step_started"
 ATTR_RECIPE_NAME = "recipe_name"
 ATTR_CURRENT_STEP = "current_step"
 ATTR_TOTAL_STEPS = "total_steps"
-ATTR_STATUS = "status"
 ATTR_ERROR = "error"
 ATTR_LAST_RECIPE = "last_recipe"
 ATTR_CURRENT_STEP_DRINK = "current_step_drink"

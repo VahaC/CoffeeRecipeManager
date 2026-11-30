@@ -1,12 +1,14 @@
 {
   "domain": "coffee_recipe_manager",
   "name": "Coffee Recipe Manager",
-  "version": "0.3.20",
-  "documentation": "https://github.com/vahac/coffee-recipe-manager",
-  "issue_tracker": "https://github.com/vahac/coffee-recipe-manager/issues",
+  "codeowners": ["@VahaC"],
+  "config_flow": true,
   "dependencies": [],
-  "codeowners": ["@vahac"],
-  "requirements": [],
+  "documentation": "https://github.com/VahaC/CoffeeRecipeManager",
+  "integration_type": "service",
   "iot_class": "local_push",
-  "config_flow": true
+  "issue_tracker": "https://github.com/VahaC/CoffeeRecipeManager/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.4.0"
 }

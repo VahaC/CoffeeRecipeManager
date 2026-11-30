@@ -4,6 +4,11 @@
 #
 # After editing, call service: coffee_recipe_manager.reload_recipes
 #
+# Note: when you add, edit or delete a recipe from the UI or a service, this file
+# is rewritten and hand-written comments are lost. Before the first rewrite a
+# one-time copy is saved next to it as coffee_recipes.yaml.bak. A file with a
+# YAML syntax error is never overwritten: fix it and reload first.
+#
 # Available drinks (for Beko machines):
 # Espresso, Americano, CafeLatte, LatteMacchiato, Ristretto, Doppio,
 # EspressoMacchiato, RistrettoBianco, FlatWhite, Cortado, IcedAmericano,
@@ -23,7 +28,8 @@
 #   switch: <switch entity_id>            (single switch, run once)
 #   switches: [<entity1>, <entity2>]      (list, each run once)
 #
-# A step can have both drink and switch_counts (switches execute first):
+# A step can have both drink and switch_counts (the drink is brewed first,
+# then the switches run):
 #   - drink: LatteMacchiato
 #     switch_counts:
 #       switch.coffee_machine_milkfrothing: 1

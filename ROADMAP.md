@@ -115,16 +115,53 @@ Final values: 5-second inter-run settle pause; `DEFAULT_STEP_TIMEOUT = 120s`.
 
 ---
 
-## 🟡 v0.3.x — Remaining
+### v0.3.18 — Drink before switches in combined steps ✅
 
-### Fault wait timeout (`max_fault_wait`)
-Currently waits indefinitely when a fault occurs.
-Add configurable `max_fault_wait` (minutes, default: 30).
-If not resolved within the timeout → abort recipe + notify.
-
-Config option in Options Flow → Machine settings.
+In a step with both `drink` and `switch_counts` (or legacy `switch` / `switches`), the
+drink is now brewed first and the auxiliary switches run after it completes.
 
 ---
+
+### v0.3.19 — Brand logo images ✅
+
+`logo.png` and `logo@2x.png` added to the `brand/` folder.
+
+---
+
+### v0.3.20 — Error reason in the activity log ✅
+
+New `logbook.py` platform: when a recipe fails, the logbook shows the reason right
+under the `error` state change.
+
+---
+
+## ✅ v0.4.0 — Reliability & safety *(completed)*
+
+- **Fault wait timeout (`max_fault_wait`)** — new *Max fault wait* option (minutes,
+  default 30, `0` = wait forever). A fault not cleared in time fails the recipe with
+  a notification.
+- **Options flow keeps machine settings** — saving a recipe or another settings page
+  no longer drops machine settings.
+- **Recipe keys** — transliterated slugs (`Ранкова кава` → `rankova_kava`); the UI
+  refuses to add a recipe whose key already exists. `add_recipe` still adds-or-updates
+  and accepts an optional explicit `key`.
+- **`add_recipe` accepts every step format** — `drink`, `double`, `timeout`,
+  `switch_counts`, legacy `switch` / `switches`.
+- **Service errors** — unknown recipe keys and invalid data raise visible errors.
+  `list_recipes` / `get_recipe` return response data (`response_variable`) and still
+  notify when called without one.
+- **Recipes file safety** — an unparsable file is never overwritten; individually
+  invalid recipes are kept; atomic writes; one-time `<file>.bak` before the first rewrite.
+- **Abort reliability** — starting a recipe stops one paused on a fault; abort is
+  honoured before every machine command.
+- Selected recipe survives restarts; Ukrainian UI translation; unused work state
+  sensor field removed; default step timeout 300 s everywhere.
+- Packaging: corrected manifest URLs, `integration_type` / `single_config_entry`,
+  hassfest + HACS validation and test workflows in CI.
+
+---
+
+## 🟡 v0.4.x — Remaining
 
 ### Schedule / auto-brew
 Allow scheduling a recipe at a specific time directly from the integration,
@@ -140,7 +177,7 @@ Internally creates a time-based trigger via `hass.services`.
 
 ---
 
-## 🔴 v0.4.x — Advanced Features
+## 🔴 v0.5.x — Advanced Features
 
 ### Retry limit for faults
 Add `max_fault_retries` — abort instead of resuming if the same fault triggers
@@ -207,3 +244,7 @@ Built with LitElement. Registered automatically — no manual resource setup.
 | v0.3.9–v0.3.15 | Fix momentary-switch repeat reliability (beta diagnostic+fix cycle) |
 | v0.3.16 | Stable aux switch repeat fix; demote `[CRM]` diagnostic logs to DEBUG |
 | v0.3.17 | Edit Recipes button (deep-link to config); fix `drink: none` display |
+| v0.3.18 | Drink brewed before auxiliary switches in combined steps |
+| v0.3.19 | Brand logo images (`logo.png`, `logo@2x.png`) |
+| v0.3.20 | Error reason in the logbook activity log |
+| v0.4.0 | Max fault wait, options flow keeps settings, safe recipes file, service errors + response data, transliterated keys, Ukrainian UI |

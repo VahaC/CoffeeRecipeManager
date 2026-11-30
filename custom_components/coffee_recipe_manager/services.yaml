@@ -1,6 +1,6 @@
 brew_recipe:
   name: Brew Recipe
-  description: Start brewing a custom coffee recipe. Use "List Recipes" to see available keys.
+  description: Start brewing a custom coffee recipe. Fails if the key is unknown. Use "List Recipes" to see available keys.
   fields:
     recipe_name:
       name: Recipe Key
@@ -16,11 +16,15 @@ abort_recipe:
 
 reload_recipes:
   name: Reload Recipes
-  description: Reload recipes from the YAML file (after manual edits)
+  description: >-
+    Reload recipes from the YAML file (after manual edits). Fails if the file cannot be read;
+    recipes that fail validation are skipped and listed in a notification.
 
 add_recipe:
   name: Add Recipe
-  description: Add or update a recipe via service call
+  description: >-
+    Add a recipe, or update it if the key already exists. Fails if a drink is not in the
+    configured drink list or the steps are invalid.
   fields:
     name:
       name: Recipe Name
@@ -29,31 +33,44 @@ add_recipe:
       example: "My Morning Coffee"
       selector:
         text:
+    key:
+      name: Recipe Key
+      description: >-
+        Optional key (lowercase letters, digits and underscores). Defaults to a key derived
+        from the name; pass the key of an existing recipe to update it.
+      example: "my_morning_coffee"
+      selector:
+        text:
     description:
       name: Description
       description: Optional description
-      example: "Starts with macchiato, ends with americano"
+      example: "Latte macchiato, then extra milk froth"
       selector:
         text:
     steps:
       name: Steps
       description: |
-        List of steps. Two step types are supported:
-        - Drink step: drink (required), double (optional, default false), timeout (optional, default 300)
-        - Switch step: switch (required, full entity_id), timeout (optional, default 300)
+        List of steps. Each step may brew a drink, run auxiliary switches, or both
+        (the drink is brewed first, then the switches):
+        - drink: drink name (optional when the step only runs switches)
+        - double: brew a double portion (optional, default false)
+        - timeout: seconds per drink / per switch run, 10-3600 (optional, default 300)
+        - switch_counts: map of switch entity_id to how many times to run it, 0-10 (preferred)
+        Legacy formats "switch" (one entity_id) and "switches" (list) are still accepted.
       required: true
       example:
         - drink: LatteMacchiato
           double: false
           timeout: 300
-        - switch: switch.coffee_machine_milkfrothing
+        - switch_counts:
+            switch.coffee_machine_milkfrothing: 2
           timeout: 60
       selector:
         object:
 
 delete_recipe:
   name: Delete Recipe
-  description: Delete a recipe by its key name. Use "List Recipes" to see available keys.
+  description: Delete a recipe by its key. Fails if the key is unknown. Use "List Recipes" to see available keys.
   fields:
     recipe_name:
       name: Recipe Key
@@ -65,11 +82,16 @@ delete_recipe:
 
 list_recipes:
   name: List Recipes
-  description: Show all saved recipes with their keys and steps in a notification.
+  description: >-
+    List all saved recipes with their keys and steps. Shows a notification, or returns the
+    recipes as response data (keys, names, descriptions, steps) when called with a response
+    variable.
 
 get_recipe:
   name: Get Recipe Detail
-  description: Show full details (steps) of a single recipe in a notification.
+  description: >-
+    Show full details (steps) of a single recipe in a notification, or return them as response
+    data when called with a response variable. Fails if the key is unknown.
   fields:
     recipe_name:
       name: Recipe Key
