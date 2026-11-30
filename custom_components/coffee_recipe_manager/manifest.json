@@ -1,6 +1,7 @@
 {
   "domain": "coffee_recipe_manager",
   "name": "Coffee Recipe Manager",
+  "categories": ["appliances_cleaning.cooking"],
   "codeowners": ["@VahaC"],
   "config_flow": true,
   "dependencies": [],

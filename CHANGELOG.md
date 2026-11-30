@@ -53,11 +53,12 @@ raise errors, so automations relying on the old behaviour will see failures.
   cleared in time the recipe fails with a notification instead of waiting forever.
 - `list_recipes` and `get_recipe` can return response data (`response_variable`).
 - `add_recipe` takes an optional explicit `key`.
+- The manifest declares the integration category (`appliances_cleaning.cooking`).
 - The selected recipe survives restarts and reloads.
 - A notification lists problems found in the recipes file on startup and reload.
 - Recipe started / completed entries in the logbook.
 - Ukrainian UI translation.
-- Test suite (110 tests) and GitHub Actions for hassfest, HACS, ruff and pytest.
+- Test suite (118 tests) and GitHub Actions for hassfest, HACS, ruff and pytest.
 
 ### Changed
 
