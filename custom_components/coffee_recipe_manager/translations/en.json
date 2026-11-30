@@ -296,6 +296,15 @@
     "recipe_invalid": {
       "message": "Recipe \"{name}\" failed validation and was not saved; see the Home Assistant log for details"
     },
+    "recipe_name_invalid": {
+      "message": "The recipe name must contain at least one letter or digit"
+    },
+    "recipe_exists": {
+      "message": "Recipe \"{name}\" was not added: its key {key} is already used by the recipe \"{existing}\". Choose another name or edit that recipe"
+    },
+    "recipe_key_invalid_in_file": {
+      "message": "Recipe \"{name}\" was not added: the recipes file already has an invalid recipe with the key {key}. Fix or delete that recipe in the YAML file first, or choose another name"
+    },
     "recipes_file_not_loaded": {
       "message": "Recipes file could not be loaded: {error}"
     },

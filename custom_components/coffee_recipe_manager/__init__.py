@@ -10,17 +10,23 @@ import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import (
+    Event,
+    EventStateChangedData,
     HomeAssistant,
     ServiceCall,
     ServiceResponse,
     SupportsResponse,
+    callback,
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.typing import ConfigType
 
+from .card import async_register_card
 from .const import (
-    CONF_DRINK_OPTIONS,
     CONF_FAULT_ACTION,
     CONF_FAULT_SENSORS,
     CONF_MACHINE_DOUBLE_SWITCH,
@@ -48,10 +54,14 @@ from .const import (
 )
 from .executor import RecipeExecutor
 from .formatting import format_recipe
+from .helpers import async_store_recipe, drink_options_entity, raise_file_error
 from .messages import message
 from .storage import STEP_SCHEMA, RecipeFileError, RecipeStorage, recipe_key_from_name
+from .websocket_api import async_notify_card_data_changed, async_register_websocket_api
 
 _LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = ["sensor", "select", "button"]
 
@@ -75,6 +85,13 @@ def _opt(config: dict[str, Any], key: str, default: Any) -> Any:
     """Return config[key], treating a missing or cleared (None) option as not set."""
     value = config.get(key)
     return default if value is None else value
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up what lives for the whole Home Assistant run: the card and its API."""
+    async_register_websocket_api(hass)
+    await async_register_card(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -123,12 +140,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     def _on_recipes_changed() -> None:
         _refresh_select(hass, entry.entry_id)
         # The status sensor shows brew counts under the recipes' current names.
-        if executor.on_state_change is not None:
-            executor.on_state_change()
+        executor.async_notify_listeners()
+
+    # Repairs and the card follow every load (also a failed one), save and delete.
+    def _on_status_changed() -> None:
+        _sync_storage_issues(hass, storage)
+        async_notify_card_data_changed(hass)
 
     storage.on_recipes_changed = _on_recipes_changed
-    # Repairs follow every load (also a failed one), save and delete.
-    storage.on_status_changed = lambda: _sync_storage_issues(hass, storage)
+    storage.on_status_changed = _on_status_changed
 
     persistent_notification.async_dismiss(hass, LEGACY_RECIPES_FILE_NOTIFICATION)
     _sync_storage_issues(hass, storage)
@@ -139,6 +159,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    # The card data holds brew counts (executor) and the entity ids of this
+    # entry (entity registry: users can rename or disable them).
+    @callback
+    def _on_executor_state_changed() -> None:
+        async_notify_card_data_changed(hass)
+
+    @callback
+    def _on_entity_registry_updated(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        if event.data["action"] != "update":
+            return
+        reg_entry = er.async_get(hass).async_get(event.data["entity_id"])
+        if reg_entry is not None and reg_entry.config_entry_id == entry.entry_id:
+            async_notify_card_data_changed(hass)
+
+    entry.async_on_unload(executor.async_add_listener(_on_executor_state_changed))
+    entry.async_on_unload(
+        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity_registry_updated)
+    )
+    # Without a configured drink list the card offers the machine's own drinks,
+    # which come from the state of its select entity (it can appear, become
+    # unavailable or get other options at any time). With a configured list no
+    # state is read, so nothing is tracked.
+    drink_entity = drink_options_entity(config)
+    if drink_entity is not None:
+
+        @callback
+        def _on_machine_drinks_changed(event: Event[EventStateChangedData]) -> None:
+            async_notify_card_data_changed(hass)
+
+        entry.async_on_unload(
+            async_track_state_change_event(hass, [drink_entity], _on_machine_drinks_changed)
+        )
+    # The entry is loaded (again): its settings and entities are in place now.
+    async_notify_card_data_changed(hass)
     return True
 
 
@@ -156,6 +211,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         executor: RecipeExecutor | None = data.get("executor")
         if executor:
             await executor.abort()
+        async_notify_card_data_changed(hass)
 
     # Remove services if no more entries
     if not hass.data[DOMAIN]:
@@ -297,8 +353,6 @@ def _register_services(hass: HomeAssistant) -> None:
     async def handle_add_recipe(call: ServiceCall) -> None:
         """Service: add_recipe - add or update a recipe via service call."""
         _, data = _entry_data()
-        storage: RecipeStorage = data["storage"]
-        entry_config = data["config"]
 
         recipe_name = call.data["name"]
         key = call.data.get("key") or recipe_key_from_name(recipe_name)
@@ -314,33 +368,7 @@ def _register_services(hass: HomeAssistant) -> None:
             "description": call.data.get("description", ""),
             "steps": call.data["steps"],
         }
-
-        # Validate drinks against configured list
-        allowed = entry_config.get(CONF_DRINK_OPTIONS)
-        if allowed:
-            invalid = RecipeStorage.validate_drinks(recipe, allowed)
-            if invalid:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="drinks_not_configured",
-                    translation_placeholders={
-                        "name": recipe_name,
-                        "drinks": ", ".join(str(drink) for drink in invalid),
-                        "allowed": ", ".join(allowed),
-                    },
-                )
-
-        try:
-            saved = await storage.save_recipe(key, recipe)
-        except RecipeFileError as err:
-            _raise_file_error(err)
-        if not saved:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="recipe_invalid",
-                translation_placeholders={"name": recipe_name},
-            )
-        _LOGGER.info("Recipe '%s' saved as '%s'", recipe_name, key)
+        await async_store_recipe(data, key, recipe)
 
     async def handle_delete_recipe(call: ServiceCall) -> None:
         """Service: delete_recipe."""
@@ -350,7 +378,7 @@ def _register_services(hass: HomeAssistant) -> None:
         try:
             deleted = await storage.delete_recipe(key)
         except RecipeFileError as err:
-            _raise_file_error(err)
+            raise_file_error(err)
         if not deleted:
             _raise_recipe_not_found(storage, key)
 
@@ -446,14 +474,6 @@ def _raise_recipe_not_found(storage: RecipeStorage, key: str) -> NoReturn:
         translation_key="recipe_not_found",
         translation_placeholders={"key": key, "available": _available_keys(storage)},
     )
-
-
-def _raise_file_error(err: RecipeFileError) -> NoReturn:
-    raise HomeAssistantError(
-        translation_domain=DOMAIN,
-        translation_key="recipes_file_error",
-        translation_placeholders={"error": str(err)},
-    ) from err
 
 
 def _get_first_entry_id(hass: HomeAssistant) -> str | None:

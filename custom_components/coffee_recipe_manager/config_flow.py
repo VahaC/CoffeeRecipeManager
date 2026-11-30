@@ -38,7 +38,6 @@ from .const import (
     DEFAULT_START_SWITCH,
     DEFAULT_STEP_TIMEOUT,
     DOMAIN,
-    DRINK_OPTIONS,
     FAULT_ACTIONS,
     MAX_AUX_SWITCHES,
     MAX_FAULT_RETRIES,
@@ -47,7 +46,17 @@ from .const import (
     MIN_STEP_TIMEOUT,
 )
 from .formatting import format_step, switch_display_name
-from .storage import RecipeFileError, RecipeStorage, recipe_key_from_name
+from .helpers import (
+    configured_auxiliary_switches,
+    configured_drinks,
+    machine_drink_options,
+)
+from .storage import (
+    RecipeFileError,
+    RecipeKeyInUseError,
+    RecipeStorage,
+    recipe_key_from_name,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,17 +96,6 @@ _STEP_TARGET_ACTIONS = (
 # ----------------------------------------------------------------------
 # Shared helpers
 # ----------------------------------------------------------------------
-
-
-def _get_machine_drink_options(hass: HomeAssistant, entity_id: str | None) -> list[str]:
-    """Return drink options from the machine's select entity, falling back to DRINK_OPTIONS."""
-    if entity_id:
-        state = hass.states.get(entity_id)
-        if state:
-            opts = state.attributes.get("options", [])
-            if opts:
-                return list(opts)
-    return list(DRINK_OPTIONS)
 
 
 def _current(config: dict[str, Any], key: str, default: Any) -> Any:
@@ -300,7 +298,7 @@ class CoffeeRecipeManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data.update(user_input)
             return await self.async_step_faults()
 
-        available = _get_machine_drink_options(
+        available = machine_drink_options(
             self.hass, self._data.get(CONF_MACHINE_DRINK_SELECT)
         )
         options = [selector.SelectOptionDict(value=d, label=d) for d in available]
@@ -465,12 +463,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
         ]
 
     def _configured_drinks(self, current: dict[str, Any]) -> list[str]:
-        drinks = current.get(CONF_DRINK_OPTIONS)
-        if drinks:
-            return list(drinks)
-        return _get_machine_drink_options(
-            self.hass, current.get(CONF_MACHINE_DRINK_SELECT)
-        )
+        return configured_drinks(self.hass, current)
 
     def _reset_builder(self) -> None:
         self._recipe_steps = []
@@ -491,12 +484,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
         the step already uses. Fields past MAX_AUX_SWITCHES have no translated
         label, so those switches are not shown and their counts stay unchanged.
         """
-        configured = [
-            str(entity_id)
-            for entity_id in _current(
-                self._current_config(), CONF_AUXILIARY_SWITCHES, DEFAULT_AUXILIARY_SWITCHES
-            )
-        ]
+        configured = configured_auxiliary_switches(self._current_config())
         combined = list(dict.fromkeys(configured + list(existing)))
         return combined[:MAX_AUX_SWITCHES], combined[MAX_AUX_SWITCHES:]
 
@@ -540,7 +528,18 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
                 return "invalid_drink_in_recipe"
 
         try:
-            success = await storage.save_recipe(key, recipe)
+            # A new recipe never replaces one: the key is checked again while
+            # the file is locked, so a recipe that took it after the check
+            # above (hand edit, the card) is kept.
+            success = await storage.save_recipe(
+                key, recipe, create=self._edit_key is None
+            )
+        except RecipeKeyInUseError as exc:
+            return self._show_recipe_rename_form(
+                "recipe_key_invalid_in_file"
+                if exc.existing_name is None
+                else "recipe_exists"
+            )
         except RecipeFileError as exc:
             _LOGGER.error("Cannot save recipe '%s': %s", key, exc)
             return self.async_abort(reason="recipes_file_error")
@@ -668,7 +667,7 @@ class CoffeeRecipeManagerOptionsFlow(OptionsFlow):
             )
 
         current = self._current_config()
-        available = _get_machine_drink_options(
+        available = machine_drink_options(
             self.hass, current.get(CONF_MACHINE_DRINK_SELECT)
         )
         configured = current.get(CONF_DRINK_OPTIONS) or available

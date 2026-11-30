@@ -98,6 +98,7 @@ EVENT_RECIPE_ABORTED = f"{DOMAIN}_recipe_aborted"
 
 # Attributes
 ATTR_RECIPE_NAME = "recipe_name"
+ATTR_RECIPE_KEY = "recipe_key"
 ATTR_CURRENT_STEP = "current_step"
 ATTR_TOTAL_STEPS = "total_steps"
 ATTR_ERROR = "error"

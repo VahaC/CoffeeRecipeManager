@@ -11,14 +11,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN
+from .const import ATTR_RECIPE_KEY, DOMAIN
 from .entity import CoffeeRecipeManagerEntity
 from .storage import RecipeStorage
 
 _LOGGER = logging.getLogger(__name__)
 
 NO_RECIPES_OPTION = "— no recipes —"
-ATTR_RECIPE_KEY = "recipe_key"
 
 
 def recipe_option_labels(recipes: dict[str, dict[str, Any]]) -> dict[str, str]:

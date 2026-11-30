@@ -145,6 +145,8 @@ async def test_message_helper_fallbacks(
         "Timeout after 5s waiting for machine to finish"
     )
     assert message(hass, "no_such_key") == "no_such_key"
+    # A text may have a placeholder that is called "key".
+    assert message(hass, "text_recipe_not_found", key="gone") == "Recipe `gone` not found."
     # A placeholder missing from the call leaves the text unformatted.
     assert "{timeout}" in message(hass, "reason_timeout", other=1)
 

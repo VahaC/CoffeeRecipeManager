@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coffee Recipe Card - dev harness</title>
+<!--
+  Standalone test page for the Lovelace card. No Home Assistant, no network.
+  Serve the repository root over http and open /dev/card-harness.html, e.g.
+      python -m http.server 8765
+      http://localhost:8765/dev/card-harness.html
+  The page stubs <ha-card> and <ha-icon>, fakes the hass object (states,
+  callService, callWS, connection.subscribeMessage) and simulates the machine.
+-->
+<style>
+  body[data-theme="light"]{
+    --primary-background-color:#f3f3f1;--card-background-color:#ffffff;
+    --primary-text-color:#212121;--secondary-text-color:#727272;--divider-color:rgba(0,0,0,.12);
+    --primary-color:#03a9f4;--error-color:#db4437;--warning-color:#ffa600;--success-color:#43a047;
+    color-scheme:light}
+  body[data-theme="dark"]{
+    --primary-background-color:#111111;--card-background-color:#1c1c1c;
+    --primary-text-color:#e1e1e1;--secondary-text-color:#9b9b9b;--divider-color:rgba(225,225,225,.14);
+    --primary-color:#03a9f4;--error-color:#db4437;--warning-color:#ffa600;--success-color:#43a047;
+    color-scheme:dark}
+  body{margin:0;padding:20px 16px 48px;background:var(--primary-background-color);color:var(--primary-text-color);
+    font:14px/1.45 Roboto,system-ui,"Segoe UI",sans-serif}
+  h1{font-size:20px;margin:0 0 4px}
+  h2{font-size:13px;margin:0 0 8px;text-transform:uppercase;letter-spacing:.06em;color:var(--secondary-text-color)}
+  p.lead{margin:0 0 16px;color:var(--secondary-text-color);max-width:80ch}
+  .panel{border:1px dashed var(--divider-color);border-radius:10px;padding:12px 14px;margin-bottom:16px}
+  .groups{display:flex;flex-wrap:wrap;gap:12px 22px}
+  .g{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .g>span{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
+  .sg{display:flex;flex-wrap:wrap;border:1px solid var(--divider-color);border-radius:8px;overflow:hidden;background:var(--card-background-color)}
+  .sg button{font:inherit;color:var(--secondary-text-color);border:0;border-right:1px solid var(--divider-color);background:none;padding:6px 11px;cursor:pointer}
+  .sg button:last-child{border-right:0}
+  .sg button[aria-pressed="true"]{background:var(--primary-color);color:#fff}
+  .stage{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start;margin-bottom:16px}
+  .slot{width:var(--card-width,420px);max-width:100%;min-width:0}
+  .slot h2{display:flex;justify-content:space-between;gap:8px}
+  .slot h2 small{font-weight:400;text-transform:none;letter-spacing:0}
+  #stats{font-variant-numeric:tabular-nums;color:var(--secondary-text-color);margin:10px 0 0}
+  pre{margin:0;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}
+</style>
+</head>
+<body data-theme="light">
+<h1>Coffee Recipe Card - dev harness</h1>
+<p class="lead">Three instances of the card (compact, list, barista) share one fake Home Assistant: one simulated machine,
+  one recipes store, one recipe select entity. Nothing here talks to a real Home Assistant.</p>
+
+<section class="panel" aria-label="Harness controls">
+  <div class="groups" id="controls"></div>
+  <p id="stats"></p>
+</section>
+
+<section class="stage" id="stage"></section>
+
+<section class="panel">
+  <h2>Calls made by the cards</h2>
+  <pre id="log">(none yet)</pre>
+</section>
+
+<script src="../custom_components/coffee_recipe_manager/frontend/coffee-recipe-card.js"></script>
+<script>
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------- stubs
+  const ICONS = {
+    coffee: '<path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16"/><path d="M8.5 3c0 1 1 1 1 2s-1 1-1 2M12.5 3c0 1 1 1 1 2s-1 1-1 2"/>',
+    play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
+    stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>',
+    pencil: '<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    "delete-outline": '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+    "chevron-up": '<path d="M6 15l6-6 6 6"/>',
+    "chevron-down": '<path d="M6 9l6 6 6-6"/>',
+    "chevron-left": '<path d="M15 5l-7 7 7 7"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>',
+    "content-copy": '<rect x="9" y="9" width="10" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  };
+
+  customElements.define("ha-card", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML =
+        "<style>:host{display:block;background:var(--ha-card-background,var(--card-background-color,#fff));" +
+        "border:1px solid var(--divider-color);border-radius:12px;color:var(--primary-text-color)}</style><slot></slot>";
+    }
+  });
+
+  customElements.define("ha-icon", class extends HTMLElement {
+    static get observedAttributes() { return ["icon"]; }
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+    }
+    connectedCallback() { this._draw(); }
+    attributeChangedCallback() { this._draw(); }
+    _draw() {
+      const name = (this.getAttribute("icon") || "").replace(/^mdi:/, "");
+      const style = "<style>:host{display:inline-flex;width:var(--mdc-icon-size,24px);height:var(--mdc-icon-size,24px)}" +
+        "svg{width:100%;height:100%}b{font:700 11px/1 sans-serif;margin:auto}</style>";
+      this.shadowRoot.innerHTML = ICONS[name]
+        ? `${style}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`
+        : `${style}<b>${name.charAt(0).toUpperCase() || "?"}</b>`;
+    }
+  });
+
+  // ---------------------------------------------------------------- fixtures
+  const DOMAIN = "coffee_recipe_manager";
+  const E = {
+    status: "sensor.coffee_recipe_manager_recipe_status",
+    select: "select.coffee_recipe_manager_recipe",
+    last_brew: "sensor.coffee_recipe_manager_last_brew",
+    total_brews: "sensor.coffee_recipe_manager_total_brews",
+  };
+  const M = {
+    drink_select: "select.coffee_machine_drink_set",
+    start_switch: "switch.coffee_machine_start",
+    double_switch: "switch.coffee_machine_double",
+  };
+  const DRINKS = ["Espresso", "Americano", "Lungo", "CaffeLatte", "LatteMacchiato", "Ristretto", "Doppio",
+    "EspressoMacchiato", "RistrettoBianco", "FlatWhite", "Cortado", "IcedAmericano", "IcedLatte", "Hotwater",
+    "Hotmilk", "TravelMug", "Cappuccino"];
+  const AUX = {
+    "switch.coffee_machine_milkfrothing": "Coffee Machine Milkfrothing",
+    "switch.coffee_machine_hotwaterdispensing": "Coffee Machine Hotwaterdispensing",
+    "switch.coffee_machine_espressoshot": "Coffee Machine Espressoshot",
+  };
+  const FAULTS = {
+    "binary_sensor.coffee_machine_fault_water_empty": "Coffee Machine Fault: Water empty",
+    "binary_sensor.coffee_machine_fault_milkcup_missing": "Coffee Machine Fault: Milk cup missing",
+    "binary_sensor.coffee_machine_fault_residual_full": "Coffee Machine Fault: Residual full",
+  };
+  const LIMITS = { min_timeout: 10, max_timeout: 3600, default_timeout: 300, max_switch_count: 10 };
+  const NO_RECIPES_OPTION = "— no recipes —";
+
+  const seedRecipes = () => [
+    { key: "macchiato_hot_milk", name: "Macchiato + Hot milk", description: "",
+      steps: [{ drink: "LatteMacchiato", double: false, timeout: 300 }, { drink: "Hotmilk", double: false, timeout: 300 }] },
+    { key: "caffelatte_double_hotmilk", name: "CaffeLatte + Double Hotmilk", description: "Latte, then a double portion of hot milk",
+      steps: [{ drink: "CaffeLatte", double: false, timeout: 300 }, { drink: "Hotmilk", double: true, timeout: 300 }] },
+    { key: "test", name: "test", description: "",
+      steps: [{ drink: "Espresso", double: false, timeout: 120, switch_counts: { "switch.coffee_machine_milkfrothing": 1 } }] },
+  ];
+  const seedCounts = () => ({ macchiato_hot_milk: 3, caffelatte_double_hotmilk: 58, test: 2 });
+  // Stored the way old versions and hand-written YAML did it.
+  const LEGACY_RECIPE = {
+    key: "legacy_formats", name: "Legacy formats <b>&\"quotes\"</b>", description: "Line one: switch / switches\nLine two: drink none / unknown drink",
+    steps: [
+      { drink: "none", switch: "switch.coffee_machine_hotwaterdispensing" },
+      { drink: "Mocha", switches: ["switch.coffee_machine_milkfrothing", "switch.garden_pump"], timeout: 90 },
+      { drink: "Espresso", double: true, switch_counts: { "switch.coffee_machine_espressoshot": 3 } },
+    ],
+  };
+
+  // ---------------------------------------------------------------- options
+  const opt = {
+    lang: "en", theme: "light", tab: "on", sort: "most_brewed", confirm: "off", accent: "default", width: "420",
+    stepMs: "5000", backend: "ok", file: "ok", selectEntity: "on", machine: "online", churn: "on", attached: "yes",
+  };
+  const CONTROLS = [
+    ["lang", "Language", [["en", "English"], ["uk", "Ukrainian"], ["de", "German (falls back to en)"]]],
+    ["theme", "Theme", [["light", "Light"], ["dark", "Dark"]]],
+    ["tab", "show_recipes_tab", [["on", "true"], ["off", "false"]]],
+    ["sort", "sort", [["most_brewed", "most_brewed"], ["name", "name"], ["file", "file"]]],
+    ["confirm", "confirm_brew", [["off", "false"], ["on", "true"]]],
+    ["accent", "accent_color", [["default", "(none)"], ["theme", "theme"], ["#2e7d32", "#2e7d32"], ["#ffd54f", "#ffd54f"]]],
+    ["width", "Card width", [["300", "300"], ["360", "360"], ["420", "420"], ["560", "560"]]],
+    ["stepMs", "Step duration", [["1500", "1.5 s"], ["5000", "5 s"], ["20000", "20 s"]]],
+    ["machine", "Machine", [["online", "Online"], ["offline", "Offline"]]],
+    ["backend", "Integration", [["ok", "Loaded"], ["unloaded", "loaded: false"], ["old", "No WS command (old backend)"]]],
+    ["file", "Recipes file", [["ok", "OK"], ["error", "load_error"], ["invalid", "2 invalid recipes"]]],
+    ["selectEntity", "Select entity", [["on", "Present"], ["off", "null (local selection)"]]],
+    ["churn", "Unrelated hass updates (4/s)", [["on", "On"], ["off", "Off"]]],
+    ["attached", "Cards in the page", [["yes", "Attached"], ["no", "Detached"]]],
+  ];
+  const ACTIONS = [
+    ["fault_water", "Toggle fault: water empty"],
+    ["fault_milk", "Toggle fault: milk cup missing"],
+    ["fail", "Fail the running recipe"],
+    ["reconnect", "Simulate reconnect"],
+    ["reload", "Simulate config entry reload"],
+    ["legacy", "Add legacy-format recipe"],
+    ["clear", "Remove all recipes"],
+    ["reset", "Reset recipes"],
+  ];
+
+  // ---------------------------------------------------------------- fake Home Assistant
+  let states = {};
+  let hass = null;
+  let hassSets = 0;
+  const cards = [];
+  const renders = new Map();
+  const subscribers = new Set();
+  const readyListeners = new Set();
+  const logLines = [];
+
+  let recipes = seedRecipes();
+  let counts = seedCounts();
+  let extraBrews = 2; // brews of recipes deleted since
+  let selectedKey = "caffelatte_double_hotmilk";
+  let runToken = 0;
+  let failRequested = false;
+  let reloading = false;
+  const exec = {
+    status: "idle", recipe_name: null, recipe_key: null, current_step: 0, total_steps: 0,
+    current_step_drink: null, error: null,
+    last_recipe: "CaffeLatte + Double Hotmilk",
+    last_completed_at: new Date(Date.now() - 17 * 60000).toISOString(),
+  };
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const log = (text) => {
+    logLines.unshift(`${new Date().toLocaleTimeString()}  ${text}`);
+    logLines.length = Math.min(logLines.length, 14);
+    document.getElementById("log").textContent = logLines.join("\n");
+  };
+  const fail = (code, message) => Promise.reject({ code, message });
+
+  function pushHass() {
+    hass = {
+      states,
+      language: opt.lang,
+      locale: { language: opt.lang },
+      themes: { darkMode: opt.theme === "dark", theme: "default" },
+      selectedTheme: null,
+      user: { name: "Dev", is_admin: true },
+      connection,
+      callService,
+      callWS,
+    };
+    hassSets++;
+    cards.forEach((card) => { card.hass = hass; });
+    drawStats();
+  }
+
+  function setState(id, state, attributes, quiet) {
+    const prev = states[id];
+    const now = new Date().toISOString();
+    const next = {
+      entity_id: id,
+      state: String(state),
+      attributes: attributes || (prev ? prev.attributes : {}),
+      last_changed: prev && prev.state === String(state) ? prev.last_changed : now,
+      last_updated: now,
+      context: { id: "harness" },
+    };
+    states = Object.assign({}, states, { [id]: next });
+    if (!quiet) pushHass();
+  }
+
+  const labels = () => {
+    const seen = {};
+    recipes.forEach((r) => { seen[r.name] = (seen[r.name] || 0) + 1; });
+    const out = {};
+    recipes.forEach((r) => { out[r.key] = seen[r.name] === 1 ? r.name : `${r.name} (${r.key})`; });
+    return out;
+  };
+  const totalBrews = () => Object.values(counts).reduce((a, b) => a + b, 0) + extraBrews;
+
+  function publishStatus(quiet) {
+    setState(E.status, exec.status, Object.assign({ friendly_name: "Coffee Recipe Manager Recipe status" }, clone(exec), { status: undefined }), quiet);
+  }
+  function publishSelect(quiet) {
+    if (!recipes.some((r) => r.key === selectedKey)) selectedKey = recipes.length ? recipes[0].key : null;
+    const map = labels();
+    setState(E.select, selectedKey ? map[selectedKey] : NO_RECIPES_OPTION, {
+      friendly_name: "Coffee Recipe Manager Recipe",
+      options: recipes.length ? Object.values(map) : [NO_RECIPES_OPTION],
+      recipe_key: selectedKey,
+    }, quiet);
+  }
+  function publishMachine(quiet) {
+    const off = opt.machine === "offline";
+    const prev = states[M.drink_select];
+    setState(M.drink_select, off ? "unavailable" : (prev && prev.state !== "unavailable" ? prev.state : "Espresso"),
+      { friendly_name: "Coffee Machine Drink set", options: DRINKS }, true);
+    const start = states[M.start_switch];
+    setState(M.start_switch, off ? "unavailable" : (start && start.state === "on" ? "on" : "off"),
+      { friendly_name: "Coffee Machine Start" }, true);
+    setState(M.double_switch, off ? "unavailable" : "off", { friendly_name: "Coffee Machine Double" }, true);
+    if (!quiet) pushHass();
+  }
+
+  function payload() {
+    if (opt.backend === "unloaded" || reloading) return { loaded: false };
+    const map = labels();
+    return clone({
+      loaded: true,
+      version: "0.5.0",
+      entities: Object.assign({}, E, { select: opt.selectEntity === "on" ? E.select : null }),
+      machine: M,
+      drink_options: DRINKS,
+      auxiliary_switches: Object.keys(AUX),
+      fault_sensors: Object.keys(FAULTS),
+      limits: LIMITS,
+      recipes: recipes.map((r) => Object.assign({}, r, { label: map[r.key], brew_count: counts[r.key] || 0 })),
+      total_brews: totalBrews(),
+      invalid_recipes: opt.file === "invalid"
+        ? { broken_one: "expected a list for dictionary value @ data['steps']", "<i>odd</i>": "step has no action: set a drink or a switch (switch_counts with a count of at least 1)" }
+        : {},
+      load_error: opt.file === "error"
+        ? "Cannot read /config/coffee_recipes.yaml: mapping values are not allowed here, line 12, column 9"
+        : null,
+    });
+  }
+  function pushData() {
+    const data = payload();
+    subscribers.forEach((cb) => cb(clone(data)));
+    drawStats();
+  }
+
+  const connection = {
+    subscribeMessage(callback, message) {
+      if (message.type !== `${DOMAIN}/subscribe_card_data`) return fail("unknown_command", "Unknown command.");
+      if (opt.backend === "old") return fail("unknown_command", "Unknown command.");
+      subscribers.add(callback);
+      drawStats();
+      setTimeout(() => { if (subscribers.has(callback)) callback(payload()); }, 30);
+      return Promise.resolve(() => {
+        subscribers.delete(callback);
+        drawStats();
+        return Promise.resolve();
+      });
+    },
+    addEventListener(type, listener) { if (type === "ready") readyListeners.add(listener); },
+    removeEventListener(type, listener) { if (type === "ready") readyListeners.delete(listener); },
+  };
+  /** Like a dropped websocket: the server forgets every subscription. */
+  function reconnect() {
+    subscribers.clear();
+    Array.from(readyListeners).forEach((listener) => listener());
+    drawStats();
+  }
+
+  // ---------------------------------------------------------------- simulated machine + executor
+  const activeFaults = () => Object.keys(FAULTS).filter((id) => states[id] && states[id].state === "on");
+  const machineOffline = () => opt.machine === "offline";
+
+  function failRun(reason) {
+    runToken++;
+    failRequested = false;
+    exec.status = "error";
+    exec.error = reason;
+    exec.current_step_drink = null;
+    if (!machineOffline()) setState(M.start_switch, "off", null, true);
+    publishStatus();
+  }
+
+  async function runRecipe(recipe) {
+    const token = ++runToken;
+    const alive = () => token === runToken;
+    failRequested = false;
+    Object.assign(exec, {
+      status: "running", recipe_name: recipe.name, recipe_key: recipe.key, current_step: 0,
+      total_steps: recipe.steps.length, current_step_drink: null, error: null,
+    });
+    publishStatus();
+    await sleep(200);
+    for (let i = 0; i < recipe.steps.length && alive(); i++) {
+      const step = recipe.steps[i];
+      exec.current_step = i + 1;
+      publishStatus();
+      const actions = [];
+      const drink = typeof step.drink === "string" && step.drink.trim().toLowerCase() !== "none" ? step.drink.trim() : "";
+      if (drink) actions.push(drink);
+      const runs = step.switch_counts && Object.keys(step.switch_counts).length
+        ? Object.entries(step.switch_counts)
+        : step.switches ? [].concat(step.switches).map((id) => [id, 1])
+          : step.switch ? [[step.switch, 1]] : [];
+      runs.forEach(([id, n]) => { for (let k = 0; k < n; k++) actions.push(id); });
+
+      for (let a = 0; a < actions.length && alive(); a++) {
+        const action = actions[a];
+        let done = false;
+        while (!done && alive()) {
+          if (machineOffline()) return failRun(`Machine offline: ${M.drink_select} is unavailable`);
+          if (activeFaults().length) {
+            exec.status = "waiting_fault_clear";
+            publishStatus();
+            while (alive() && activeFaults().length) await sleep(200);
+            if (!alive()) return undefined;
+            await sleep(400);
+            exec.status = "running";
+          }
+          exec.current_step_drink = action;
+          if (action === drink) setState(M.drink_select, drink, null, true);
+          setState(M.start_switch, "on", null, true);
+          publishStatus();
+          let left = Number(opt.stepMs);
+          let interrupted = false;
+          while (left > 0 && alive()) {
+            await sleep(100);
+            left -= 100;
+            if (!alive()) return undefined;
+            if (failRequested) return failRun(`Timed out after ${step.timeout || 300} s waiting for the machine to finish '${action}'`);
+            if (machineOffline()) return failRun(`Machine offline: ${M.start_switch} is unavailable`);
+            if (activeFaults().length) { interrupted = true; break; }
+          }
+          if (!alive()) return undefined;
+          setState(M.start_switch, "off", null, true);
+          done = !interrupted; // fault policy "retry": repeat the interrupted action
+        }
+      }
+    }
+    if (!alive()) return undefined;
+    counts[recipe.key] = (counts[recipe.key] || 0) + 1;
+    Object.assign(exec, {
+      status: "completed", current_step_drink: null, last_recipe: recipe.name,
+      last_completed_at: new Date().toISOString(),
+    });
+    publishStatus();
+    pushData();
+    return undefined;
+  }
+
+  async function abortRun() {
+    runToken++;
+    await sleep(300);
+    Object.assign(exec, { status: "idle", error: null, current_step_drink: null });
+    if (!machineOffline()) setState(M.start_switch, "off", null, true);
+    publishStatus();
+  }
+
+  /**
+   * What saving the integration options does: the entry unloads (its entities
+   * go unavailable, the card data says loaded: false) and loads again.
+   */
+  async function reloadEntry() {
+    if (reloading) return;
+    reloading = true;
+    runToken++;
+    setState(E.status, "unavailable", { friendly_name: "Coffee Recipe Manager Recipe status", restored: true }, true);
+    setState(E.select, "unavailable", { friendly_name: "Coffee Recipe Manager Recipe", restored: true }, true);
+    pushHass();
+    pushData();
+    await sleep(800);
+    reloading = false;
+    Object.assign(exec, { status: "idle", error: null, current_step_drink: null });
+    if (!machineOffline()) setState(M.start_switch, "off", null, true);
+    publishStatus(true);
+    publishSelect(true);
+    pushHass();
+    pushData();
+  }
+
+  // ---------------------------------------------------------------- services and websocket commands
+  const slugify = (name) => String(name).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
+  async function callService(domain, service, data) {
+    log(`callService ${domain}.${service} ${JSON.stringify(data || {})}`);
+    await sleep(120);
+    if (domain === "select" && service === "select_option") {
+      if (data.entity_id !== E.select) return undefined;
+      const map = labels();
+      const key = Object.keys(map).find((k) => map[k] === data.option);
+      if (!key) return fail("service_validation_error", `Option ${data.option} is not valid for entity ${E.select}`);
+      await sleep(250); // long enough to see the optimistic selection
+      selectedKey = key;
+      publishSelect();
+      return undefined;
+    }
+    if (domain !== DOMAIN) return undefined;
+    if (opt.backend !== "ok") return fail("not_found", `Action ${domain}.${service} not found`);
+    if (service === "brew_recipe") {
+      const recipe = recipes.find((r) => r.key === data.recipe_name);
+      if (!recipe) return fail("service_validation_error", `Recipe '${data.recipe_name}' not found`);
+      const active = exec.status === "running" || exec.status === "waiting_fault_clear";
+      if (active && exec.recipe_key === recipe.key) {
+        return fail("home_assistant_error", `Recipe '${recipe.name}' is already running`);
+      }
+      runRecipe(recipe);
+      return undefined;
+    }
+    if (service === "abort_recipe") {
+      await abortRun();
+      return undefined;
+    }
+    if (service === "delete_recipe") {
+      if (opt.file === "error") return fail("home_assistant_error", "Cannot read /config/coffee_recipes.yaml. Fix the file and reload recipes before saving or deleting recipes; nothing was written");
+      const index = recipes.findIndex((r) => r.key === data.recipe_name);
+      if (index < 0) return fail("service_validation_error", `Recipe '${data.recipe_name}' not found`);
+      extraBrews += counts[data.recipe_name] || 0;
+      delete counts[data.recipe_name];
+      recipes.splice(index, 1);
+      publishSelect();
+      pushData();
+      return undefined;
+    }
+    return undefined;
+  }
+
+  async function callWS(message) {
+    log(`callWS ${JSON.stringify(message)}`);
+    await sleep(500);
+    if (message.type !== `${DOMAIN}/save_recipe` || opt.backend !== "ok") return fail("unknown_command", "Unknown command.");
+    if (opt.file === "error") return fail("home_assistant_error", "Cannot read /config/coffee_recipes.yaml. Fix the file and reload recipes before saving or deleting recipes; nothing was written");
+    const name = String(message.name || "").trim();
+    if (!name) return fail("invalid_format", "The recipe needs a name");
+    for (const [i, step] of (message.steps || []).entries()) {
+      const hasSwitch = Object.values(step.switch_counts || {}).some((n) => n >= 1);
+      if (!step.drink && !hasSwitch) return fail("invalid_format", `Step ${i + 1}: step has no action`);
+      if (step.timeout < LIMITS.min_timeout || step.timeout > LIMITS.max_timeout) return fail("invalid_format", `Step ${i + 1}: timeout out of range`);
+    }
+    if (!message.steps || !message.steps.length) return fail("invalid_format", "a recipe needs at least one step");
+    const recipe = { name, description: message.description || "", steps: clone(message.steps) };
+    let key = message.key;
+    if (key) {
+      const index = recipes.findIndex((r) => r.key === key);
+      recipe.key = key;
+      if (index >= 0) recipes[index] = recipe;
+      else recipes.push(recipe);
+    } else {
+      key = slugify(name);
+      if (!key) return fail("invalid_format", "No recipe key can be made from this name. Use letters or digits.");
+      if (recipes.some((r) => r.key === key)) {
+        return fail("key_exists", `A recipe with the key '${key}' already exists (it is made from the name). Choose another name.`);
+      }
+      recipe.key = key;
+      recipes.push(recipe);
+    }
+    publishSelect();
+    pushData();
+    return { key };
+  }
+
+  // ---------------------------------------------------------------- page
+  function cardConfig(layout) {
+    const config = {
+      type: "custom:coffee-recipe-card",
+      layout,
+      show_recipes_tab: opt.tab === "on",
+      sort: opt.sort,
+      confirm_brew: opt.confirm === "on",
+    };
+    if (opt.accent !== "default") config.accent_color = opt.accent;
+    return config;
+  }
+
+  function drawStats() {
+    const parts = cards.map((card) => `${card._harnessLayout}: ${renders.get(card) || 0}`);
+    document.getElementById("stats").textContent =
+      `hass sets: ${hassSets} · data subscribers: ${subscribers.size} · re-rendered regions per card - ${parts.join(", ")}`;
+  }
+
+  function drawControls() {
+    const box = document.getElementById("controls");
+    box.innerHTML = CONTROLS.map(([key, label, values]) =>
+      `<div class="g"><span>${label}</span><div class="sg">` +
+      values.map(([value, text]) => `<button data-opt="${key}" data-v="${value}" aria-pressed="${opt[key] === value}">${text}</button>`).join("") +
+      "</div></div>").join("") +
+      '<div class="g"><span>Actions</span><div class="sg">' +
+      ACTIONS.map(([key, text]) => `<button data-action="${key}">${text}</button>`).join("") + "</div></div>";
+  }
+
+  function applyOption(key) {
+    if (key === "theme") document.body.dataset.theme = opt.theme;
+    if (key === "width") document.getElementById("stage").style.setProperty("--card-width", `${opt.width}px`);
+    if (["tab", "sort", "confirm", "accent"].includes(key)) cards.forEach((card) => card.setConfig(cardConfig(card._harnessLayout)));
+    if (key === "machine") publishMachine(true);
+    if (key === "attached") {
+      cards.forEach((card) => {
+        if (opt.attached === "yes") card._harnessSlot.appendChild(card);
+        else card.remove();
+      });
+    }
+    if (key === "backend") reconnect();
+    if (["file", "selectEntity"].includes(key)) pushData();
+    pushHass();
+  }
+
+  function toggleFault(id) {
+    setState(id, states[id].state === "on" ? "off" : "on");
+  }
+
+  function doAction(key) {
+    if (key === "fault_water") toggleFault("binary_sensor.coffee_machine_fault_water_empty");
+    else if (key === "fault_milk") toggleFault("binary_sensor.coffee_machine_fault_milkcup_missing");
+    else if (key === "fail") {
+      if (exec.status === "running") failRequested = true;
+      else if (exec.status === "waiting_fault_clear") failRun("The fault did not clear within 30 minutes: Coffee Machine Fault: Water empty");
+      else log("fail: no recipe is running");
+    } else if (key === "reconnect") reconnect();
+    else if (key === "reload") reloadEntry();
+    else if (key === "legacy") {
+      if (!recipes.some((r) => r.key === LEGACY_RECIPE.key)) recipes.push(clone(LEGACY_RECIPE));
+      publishSelect();
+      pushData();
+    } else if (key === "clear") {
+      recipes = [];
+      publishSelect();
+      pushData();
+    } else if (key === "reset") {
+      recipes = seedRecipes();
+      counts = seedCounts();
+      extraBrews = 2;
+      selectedKey = "caffelatte_double_hotmilk";
+      publishSelect();
+      pushData();
+    }
+  }
+
+  document.getElementById("controls").addEventListener("click", (ev) => {
+    const button = ev.target.closest("button");
+    if (!button) return;
+    if (button.dataset.action) {
+      doAction(button.dataset.action);
+      return;
+    }
+    const key = button.dataset.opt;
+    if (!key || opt[key] === button.dataset.v) return;
+    opt[key] = button.dataset.v;
+    drawControls();
+    applyOption(key);
+  });
+
+  // Initial states
+  Object.keys(AUX).forEach((id) => setState(id, "off", { friendly_name: AUX[id] }, true));
+  Object.keys(FAULTS).forEach((id) => setState(id, "off", { friendly_name: FAULTS[id], device_class: "problem" }, true));
+  setState("sensor.time", "00:00", { friendly_name: "Time" }, true);
+  publishMachine(true);
+  publishStatus(true);
+  publishSelect(true);
+
+  drawControls();
+  const stage = document.getElementById("stage");
+  ["compact", "list", "barista"].forEach((layout) => {
+    const slot = document.createElement("div");
+    slot.className = "slot";
+    slot.innerHTML = `<h2>${layout}</h2>`;
+    const card = document.createElement("coffee-recipe-card");
+    card._harnessLayout = layout;
+    card._harnessSlot = slot;
+    card.setConfig(cardConfig(layout));
+    slot.appendChild(card);
+    stage.appendChild(slot);
+    cards.push(card);
+    // Count re-rendered regions; the per-second timer and "x min ago" texts are not re-renders.
+    new MutationObserver((records) => {
+      const real = records.filter((r) => !(r.target instanceof Element && r.target.matches("[data-timer],[data-rel]")));
+      if (!real.length) return;
+      renders.set(card, (renders.get(card) || 0) + new Set(real.map((r) => r.target)).size);
+      drawStats();
+    }).observe(card.shadowRoot, { childList: true, subtree: true });
+  });
+  applyOption("width");
+
+  // Home Assistant sets hass on every state change of any entity.
+  let tickCount = 0;
+  setInterval(() => {
+    if (opt.churn !== "on") return;
+    tickCount++;
+    setState("sensor.time", String(tickCount));
+  }, 250);
+
+  // For poking around in the console.
+  window.harness = { cards, opt, exec, get hass() { return hass; }, get states() { return states; }, get recipes() { return recipes; }, payload, pushData, setState, reconnect, reloadEntry };
+})();
+</script>
+</body>
+</html>

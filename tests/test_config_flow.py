@@ -852,6 +852,77 @@ async def test_add_recipe_key_taken_before_save_asks_new_name(
     assert "morning" in on_disk
 
 
+@pytest.mark.parametrize(
+    ("taken", "error"),
+    [
+        ({"name": "Later", "steps": [{"drink": "Americano"}]}, "recipe_exists"),
+        ({"name": "Later", "steps": [{"bogus": 1}]}, "recipe_key_invalid_in_file"),
+    ],
+)
+async def test_add_recipe_key_taken_during_save_is_not_overwritten(
+    hass: HomeAssistant,
+    entry_with_options: MockConfigEntry,
+    sample_recipes: Path,
+    taken: dict,
+    error: str,
+) -> None:
+    """A key taken between the flow's own check and the write is not overwritten."""
+    entry = entry_with_options
+    storage = hass.data[DOMAIN][entry.entry_id]["storage"]
+    result = await _add_recipe(
+        hass, entry, "Later", [{"drink": "Espresso", "timeout": 60}], save=False
+    )
+    refresh = storage.async_refresh_if_changed
+    written: list[bytes] = []
+
+    async def _refresh_then_hand_edit() -> bool:
+        # The flow looks at the file, finds the key free, and only then the
+        # file gets a recipe with that key.
+        changed = await refresh()
+        if not written:
+            _write_recipes(
+                sample_recipes,
+                {
+                    "morning": {"name": "Morning", "steps": [{"drink": "Espresso"}]},
+                    "later": taken,
+                },
+            )
+            written.append(sample_recipes.read_bytes())
+        return changed
+
+    with patch.object(storage, "async_refresh_if_changed", _refresh_then_hand_edit):
+        result = await _steps_action(hass, result, "save")
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "recipe_add"
+    assert result["errors"] == {"name": error}
+    assert result["description_placeholders"]["recipe_key"] == "later"
+    assert _suggested(result) == {"name": "Later", "description": "desc"}
+    # Nothing was written: the recipe that took the key is still there as it was.
+    assert sample_recipes.read_bytes() == written[0]
+    if error == "recipe_exists":
+        assert [s["drink"] for s in storage.get_recipe("later")["steps"]] == ["Americano"]
+    else:
+        assert "later" in storage.invalid_recipes
+
+    # Another name saves the entered steps.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"name": "Later Two", "description": "desc"}
+    )
+    assert result["step_id"] == "recipe_steps"
+    result = await _steps_action(hass, result, "save")
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert [s["drink"] for s in storage.get_recipe("later_two")["steps"]] == ["Espresso"]
+    on_disk = yaml.safe_load(sample_recipes.read_text(encoding="utf-8"))["recipes"]
+    if error == "recipe_exists":
+        assert list(on_disk) == ["morning", "later", "later_two"]
+        assert on_disk["later"]["steps"][0]["drink"] == "Americano"
+    else:
+        # The invalid recipe is kept unchanged (invalid ones are written last).
+        assert list(on_disk) == ["morning", "later_two", "later"]
+        assert on_disk["later"] == taken
+
+
 async def test_add_recipe_opens_blank_first_step(
     hass: HomeAssistant, entry_with_options: MockConfigEntry, sample_recipes: Path
 ) -> None:

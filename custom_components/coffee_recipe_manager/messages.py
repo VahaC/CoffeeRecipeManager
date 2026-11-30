@@ -38,11 +38,13 @@ async def async_load_messages(hass: HomeAssistant) -> None:
 
 
 @callback
-def message(hass: HomeAssistant, key: str, **placeholders: Any) -> str:
+def message(hass: HomeAssistant, key: str, /, **placeholders: Any) -> str:
     """Return the text *key* in the instance language, falling back to English.
 
-    Placeholders are filled with str() of the given values. When the text is not
-    cached at all (translations not loaded), the key itself is returned.
+    Placeholders are filled with str() of the given values (hass and key are
+    positional-only, so a text can have a placeholder named "key"). When the
+    text is not cached at all (translations not loaded), the key itself is
+    returned.
     """
     lookup = f"component.{DOMAIN}.{CATEGORY}.{key}.message"
     text: str | None = None

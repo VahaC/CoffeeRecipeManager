@@ -1,10 +1,11 @@
 {
   "domain": "coffee_recipe_manager",
   "name": "Coffee Recipe Manager",
+  "after_dependencies": ["frontend"],
   "categories": ["appliances_cleaning.cooking"],
   "codeowners": ["@VahaC"],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["http"],
   "documentation": "https://github.com/VahaC/CoffeeRecipeManager",
   "integration_type": "service",
   "iot_class": "calculated",

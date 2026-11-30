@@ -160,6 +160,7 @@ async def test_status_sensor(
     assert state.state == EXECUTOR_IDLE
     assert state.attributes["device_class"] == "enum"
     assert EXECUTOR_WAITING_FAULT_CLEAR in state.attributes["options"]
+    assert state.attributes["recipe_key"] is None
 
     machine.set(FAULT_WATER, "on")
     await hass.services.async_call(
@@ -170,12 +171,25 @@ async def test_status_sensor(
     )
     state = hass.states.get(SENSOR_ID)
     assert state.attributes["recipe_name"] == "Americano"
+    assert state.attributes["recipe_key"] == "americano"
     assert state.attributes["current_step"] == 1
     assert state.attributes["total_steps"] == 1
 
     await hass.services.async_call(DOMAIN, "abort_recipe", {}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(SENSOR_ID).state == EXECUTOR_IDLE
+    state = hass.states.get(SENSOR_ID)
+    assert state.state == EXECUTOR_IDLE
+    assert state.attributes["recipe_key"] is None
+
+    # A finished run has no running recipe either (the name stays for reference).
+    machine.set(FAULT_WATER, "off")
+    await hass.services.async_call(
+        DOMAIN, "brew_recipe", {"recipe_name": "americano"}, blocking=True
+    )
+    await wait_until(lambda: hass.states.get(SENSOR_ID).state == "completed")
+    state = hass.states.get(SENSOR_ID)
+    assert state.attributes["recipe_name"] == "Americano"
+    assert state.attributes["recipe_key"] is None
 
 
 async def test_select_restores_choice(
@@ -427,4 +441,4 @@ async def test_statistics_sensors(
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
-    assert executor.on_state_change is None
+    assert executor._listeners == []

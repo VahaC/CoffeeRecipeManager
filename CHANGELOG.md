@@ -6,8 +6,9 @@ All notable changes to Coffee Recipe Manager are documented here.
 
 ## [0.5.0] — 2026-11-30
 
-Brewing reliability, a new step editor, fault policy settings and runtime texts in the
-Home Assistant language.
+Brewing reliability, a new step editor, fault policy settings, runtime texts in the
+Home Assistant language and a dashboard card that ships with the integration: brew,
+follow the steps and edit recipes without leaving the dashboard.
 
 ### Upgrade notes
 
@@ -38,6 +39,14 @@ Home Assistant language.
   current one.
 - Service names in Developer Tools are now sentence case ("Brew recipe"), taken from
   the translations.
+- **The integration now depends on `http`** and is set up after `frontend`: it serves
+  the dashboard card's JavaScript file at `/coffee_recipe_manager/coffee-recipe-card.js`
+  and loads it into the frontend. Both are part of a default Home Assistant
+  installation, so there is nothing to configure. If the card cannot be registered, an
+  error is logged and the rest of the integration works as before.
+- **Reload the browser after the update** — after the restart, reload open browser tabs
+  and restart the companion app; a page opened before the restart may not have the
+  card yet. No Lovelace resource has to be added, also for dashboards in YAML mode.
 
 ### Fixed
 
@@ -102,7 +111,9 @@ Home Assistant language.
 - **Notification service dropdown** — lists the registered `notify.*` services; a
   custom value can still be typed.
 - **Last Brew** (timestamp, attribute `recipe`) and **Total Brews** sensors.
-- `recipe_key` attribute on Select Recipe.
+- `recipe_key` attribute on Select Recipe (the key of the selected recipe) and on the
+  status sensor (the key of the recipe that is running or paused on a fault, empty in
+  every other state).
 - `coffee_recipe_manager_recipe_aborted` event (also in the logbook); every event now
   also carries `recipe_key`.
 - **Repairs issues** for an unreadable recipes file and for invalid recipes. They are
@@ -118,9 +129,47 @@ Home Assistant language.
   (`blueprints/automation/coffee_recipe_manager/scheduled_brew.yaml`): recipe key, time,
   days of the week and an optional extra condition. It replaces the built-in scheduler
   planned in the roadmap.
+- **Coffee Recipe Card** (`type: custom:coffee-recipe-card`) — a Lovelace card that is
+  installed with the integration and registered automatically. It appears in the card
+  picker as "Coffee Recipe Card" and has a visual editor. It finds the integration's
+  entities by itself, so it has no entity options.
+- **Three card layouts** — `compact` (one row with the selected recipe and one brew
+  button), `list` (default: every recipe with its own brew button, brew counts, last
+  brew and total) and `barista` (a progress ring, a big brew button and one tile per
+  recipe).
+- **Live state in the card** — Ready, Brewing (step, current drink or switch, elapsed
+  time, progress), Paused (with the fault that is on), Error (the failure reason, with a
+  Dismiss button), Done (for 10 minutes after a recipe completed) and Offline (the drink
+  select or the start switch is unavailable; brewing is disabled; it is shown instead of
+  Done). The elapsed time counts from the start of the run and keeps counting through a
+  fault pause. A fault sensor that is on and problems with the recipes file are shown as
+  notices.
+- **The card survives a reload of the integration** — after saving the integration's
+  settings the card keeps showing the last data for up to 8 seconds instead of "not set
+  up", and an open recipe form is not disturbed.
+- **Recipes tab in the card** — create, edit, copy and delete recipes: name, multi-line
+  description, drink, double portion, a counter per auxiliary switch, time limit, and
+  steps that can be added, removed and reordered. A multi-line description written in
+  the YAML file is kept as it is unless you change it. Without a configured drink list
+  the drinks follow the machine's drink select. It writes to the same recipes file
+  with the same validation rules as the options flow and the services. A new recipe
+  whose generated key already exists is refused instead of overwriting the existing
+  recipe. Hide the tab with `show_recipes_tab: false`.
+- **Card options** — `layout`, `title`, `sort` (`most_brewed`, `name`, `file`),
+  `show_recipes_tab`, `confirm_brew` (ask before brewing) and `accent_color` (coffee
+  copper by default, `theme` for the theme's primary colour, or any CSS colour).
+- **Shared selection** — the recipe selected in the compact and barista layouts is the
+  Select Recipe entity, so the device page and other dashboards follow it.
+- **English and Ukrainian card texts**, following the language of the Home Assistant
+  profile; light and dark themes.
+- **Developer harness for the card** (`dev/card-harness.html`) — runs the three layouts
+  against a simulated Home Assistant and machine in a plain browser page: languages,
+  themes, card options, faults, an offline machine, recipes-file problems, reconnects
+  and reloads of the integration.
 - CI runs the tests against the minimum supported Home Assistant (2026.3.x) and the
   current one, with a 90% coverage gate; Dependabot keeps actions and test requirements
-  up to date. Test suite: 269 tests.
+  up to date. A test checks that the version in the card's file equals the manifest
+  version. Test suite: 314 tests.
 
 ### Changed
 
@@ -131,9 +180,11 @@ Home Assistant language.
   A failure notification stays until you dismiss it or the next recipe starts.
 - **Name taken while adding a recipe** — when a new recipe's name is taken in the file
   while you are entering its steps, the editor asks for another name and keeps the
-  steps instead of closing.
+  steps instead of closing. The key is checked once more at the moment of writing, so a
+  recipe that took it in the meantime (a hand edit, the card) is never overwritten.
 - Workflows run on pushes to `main` and on pull requests only.
-- `iot_class` is `calculated`.
+- `iot_class` is `calculated`; the manifest declares `dependencies: ["http"]` and
+  `after_dependencies: ["frontend"]`.
 - The duplicate `icon.png` / `icon@2x.png` in the integration folder were removed; the
   images in `brand/` are used.
 - The unused `machine_work_state` constant was removed.

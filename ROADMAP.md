@@ -161,7 +161,7 @@ under the `error` state change.
 
 ---
 
-## ✅ v0.5.0 — Brewing reliability, step editor, fault policy *(completed)*
+## ✅ v0.5.0 — Brewing reliability, step editor, fault policy, dashboard card *(completed)*
 
 - **Fault policy** — *When a fault interrupts a drink or switch* (repeat / skip / stop the
   recipe) and *Maximum repeats after faults* (`max_fault_retries`, default 3, `0` =
@@ -174,13 +174,38 @@ under the `error` state change.
 - **Recipes file** — hand edits are picked up before every write and when the recipe
   menu opens; strict step validation; problems shown under Repairs.
 - **Entities** — Last Brew and Total Brews sensors; Select Recipe tracks the recipe by
-  key (`recipe_key` attribute); translated entity names and status states.
+  key (`recipe_key` attribute); `recipe_key` on the status sensor too; translated entity
+  names and status states.
 - **Runtime texts in the HA language** (English, Ukrainian); `recipe_aborted` event;
   diagnostics download.
 - **Schedule / auto-brew** shipped as an automation blueprint
   (`blueprints/automation/coffee_recipe_manager/scheduled_brew.yaml`) instead of a
   built-in scheduler.
 - CI against the minimum and the current Home Assistant, 90% coverage gate, Dependabot.
+
+### Dashboard card ✅
+
+The custom Lovelace card, planned under "v1.0.x — Custom UI", was delivered early.
+
+- **Coffee Recipe Card** (`type: custom:coffee-recipe-card`) — shipped inside the
+  integration (`frontend/coffee-recipe-card.js`), served and loaded into the frontend
+  automatically; no Lovelace resource to add. One plain custom element without a build
+  step (the plan named LitElement and a file under `www/`).
+- **Three layouts** — `compact` (one row), `list` (every recipe with its own brew
+  button) and `barista` (progress ring and recipe tiles).
+- **Live status** — current step, drink or switch, elapsed time and progress; paused on
+  a fault, error with the reason and a Dismiss button, done, machine offline,
+  recipes-file problems.
+- **Recipes tab** — inline editor: name, description, add, remove and reorder steps,
+  copy and delete a recipe. Same recipes file and validation rules; a new recipe never
+  overwrites an existing key.
+- **Options** — `layout`, `title`, `sort`, `show_recipes_tab`, `confirm_brew`,
+  `accent_color`; visual editor; English and Ukrainian.
+- **Shared selection** — the card selects recipes through the Select Recipe entity.
+- Developer harness (`dev/card-harness.html`) with a simulated Home Assistant and machine.
+
+Not taken over from the plan: click-to-expand recipe details. Every layout shows the
+steps of a recipe in one line instead.
 
 ---
 
@@ -206,14 +231,13 @@ data:
 
 ## 🚀 v1.0.x — Custom UI
 
-### Custom Lovelace card
-A JavaScript Lovelace card (`www/coffee-recipe-card.js`) with:
-- Full recipe list with click-to-expand details
-- Inline recipe editor (name, description, add/remove/reorder steps)
-- Brew button per recipe
-- Live status display (current step, progress bar)
+### Custom Lovelace card ✅ *(delivered in v0.5.0)*
 
-Built with LitElement. Registered automatically — no manual resource setup.
+Recipe list, inline recipe editor, a brew button per recipe and a live status display
+with progress, registered automatically without manual resource setup. See
+"Dashboard card" under v0.5.0 above.
+
+Nothing else is planned under this heading yet.
 
 ---
 
@@ -249,4 +273,4 @@ Built with LitElement. Registered automatically — no manual resource setup.
 | v0.3.19 | Brand logo images (`logo.png`, `logo@2x.png`) |
 | v0.3.20 | Error reason in the logbook activity log |
 | v0.4.0 | Max fault wait, options flow keeps settings, safe recipes file, service errors + response data, transliterated keys, Ukrainian UI |
-| v0.5.0 | Fault policy + repeat limit, busy/offline/drink checks, step overview editor, Repairs, diagnostics, Last Brew / Total Brews sensors, localised runtime texts, scheduled brew blueprint |
+| v0.5.0 | Fault policy + repeat limit, busy/offline/drink checks, step overview editor, Repairs, diagnostics, Last Brew / Total Brews sensors, localised runtime texts, scheduled brew blueprint, dashboard card shipped with the integration (compact / list / barista layouts, live status, recipes tab, visual editor) |

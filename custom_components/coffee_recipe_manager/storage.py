@@ -53,6 +53,17 @@ class RecipeFileError(HomeAssistantError):
     """The recipes file cannot be safely written."""
 
 
+class RecipeKeyInUseError(HomeAssistantError):
+    """A new recipe was to be saved under a key the recipes file already uses."""
+
+    def __init__(self, key: str, existing_name: str | None) -> None:
+        super().__init__(f"Recipe key '{key}' is already in use")
+        self.key = key
+        # Name of the valid recipe that has the key; None when the key belongs
+        # to a recipe that failed validation (kept in the file unchanged).
+        self.existing_name = existing_name
+
+
 def recipe_key_from_name(name: str) -> str:
     """Return a recipe key for a display name, or "" when none can be made."""
     if not isinstance(name, str) or not name.strip():
@@ -525,8 +536,12 @@ class RecipeStorage:
         )
         self._notify_changed()
 
-    async def save_recipe(self, key: str, recipe: dict) -> bool:
+    async def save_recipe(self, key: str, recipe: dict, *, create: bool = False) -> bool:
         """Add or update a recipe and save to file.
+
+        With *create* the recipe must be new: a key that is already used by a
+        valid or a kept-but-invalid recipe raises RecipeKeyInUseError instead
+        of replacing that recipe.
 
         Returns False when the recipe fails validation.
         Raises RecipeFileError when the file cannot be safely written.
@@ -541,6 +556,9 @@ class RecipeStorage:
             # Pick up hand edits first so the rewrite does not drop them.
             await self._refresh_locked()
             self._ensure_writable()
+            if create and self.has_key(key):
+                existing = self._recipes.get(key)
+                raise RecipeKeyInUseError(key, existing["name"] if existing else None)
             recipes = dict(self._recipes)
             recipes[key] = validated
             invalid_raw = {k: v for k, v in self._invalid_raw.items() if k != key}

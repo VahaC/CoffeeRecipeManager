@@ -607,15 +607,62 @@ async def test_invalid_notify_service_name_is_ignored(
 async def test_status_callback_called(
     hass: HomeAssistant, machine: FakeMachine
 ) -> None:
-    """on_state_change is called for status transitions."""
+    """State listeners are called for status transitions until they are removed."""
     seen: list[str] = []
+    also_seen: list[str] = []
     ex = RecipeExecutor(hass, _config())
-    ex.on_state_change = lambda: seen.append(ex.status)
+
+    def _broken() -> None:
+        raise RuntimeError("listener failed")
+
+    ex.async_add_listener(_broken)
+    remove = ex.async_add_listener(lambda: seen.append(ex.status))
+    ex.async_add_listener(lambda: also_seen.append(ex.status))
     await ex.async_initialize()
     await ex.brew("Cb", [{"drink": "Espresso", "timeout": 60}])
     await _finish(ex)
+    # A failing listener stops neither the run nor the other listeners.
     assert seen[0] == EXECUTOR_RUNNING
     assert seen[-1] == EXECUTOR_COMPLETED
+    assert also_seen == seen
+
+    remove()
+    remove()  # removing twice is harmless
+    count = len(seen)
+    await ex.abort()
+    assert len(seen) == count
+    assert also_seen[-1] == EXECUTOR_IDLE
+
+
+async def test_current_recipe_key_only_while_active(
+    hass: HomeAssistant, machine: FakeMachine
+) -> None:
+    """current_recipe_key is the running or paused recipe's key, None otherwise."""
+    ex = RecipeExecutor(hass, _config())
+    await ex.async_initialize()
+    assert ex.current_recipe_key is None
+
+    machine.set(FAULT_WATER, "on")
+    await ex.brew("Daily Cup", [{"drink": "Espresso", "timeout": 60}], recipe_key="daily")
+    await wait_until(lambda: ex.status == EXECUTOR_WAITING_FAULT_CLEAR)
+    assert ex.current_recipe_key == "daily"
+    machine.set(FAULT_WATER, "off")
+    await wait_until(lambda: ex.status in (EXECUTOR_RUNNING, EXECUTOR_COMPLETED))
+    await _finish(ex)
+    assert ex.status == EXECUTOR_COMPLETED
+    assert ex.current_recipe_key is None
+
+    machine.auto = False
+    await ex.brew("No Key", [{"drink": "Espresso", "timeout": 60}])
+    assert ex.status == EXECUTOR_RUNNING
+    assert ex.current_recipe_key == "No Key"
+    await ex.abort()
+    assert ex.current_recipe_key is None
+
+    await ex.brew("Bad", [{"drink": "Mocha", "timeout": 60}], recipe_key="bad")
+    await _finish(ex)
+    assert ex.status == EXECUTOR_ERROR
+    assert ex.current_recipe_key is None
 
 
 async def _new_executor(hass: HomeAssistant, **overrides: Any) -> RecipeExecutor:

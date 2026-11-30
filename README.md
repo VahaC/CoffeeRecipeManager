@@ -18,6 +18,7 @@ It works with any machine that Home Assistant exposes as a **drink select** enti
 - 📝 Recipes also editable via `coffee_recipes.yaml` in your HA config directory; hand edits are picked up automatically
 - 🩺 Problems in the recipes file are shown under **Settings → Repairs**; diagnostics download for bug reports
 - 🎛️ Device page controls — Select Recipe dropdown + Brew/Abort/View/Edit buttons
+- 🧩 Dashboard card — a Lovelace card ships with the integration and registers itself: brew, follow the steps and edit recipes on any dashboard, in a compact, list or barista layout
 - 📊 Brew statistics — **Last Brew** and **Total Brews** sensors, persistent count per recipe
 - ⏰ Blueprint for scheduled brewing
 - 🔧 HACS compatible, ships its own brand images (Home Assistant 2026.3+)
@@ -343,6 +344,7 @@ The Select Recipe dropdown tracks the recipe by its key: renaming the selected r
 
 ### Status sensor attributes
 - `recipe_name` — currently running recipe
+- `recipe_key` — key of the recipe that is running or paused on a fault; empty in every other state (`idle`, `completed`, `error`), also where `recipe_name` still shows the last recipe's name
 - `current_step` / `total_steps` — step progress
 - `current_step_drink` — drink or switch being run right now (e.g. `LatteMacchiato`)
 - `last_recipe` — name of last completed recipe
@@ -355,8 +357,8 @@ The Select Recipe dropdown tracks the recipe by its key: renaming the selected r
 **Option 1 — Developer Tools:**
 Go to **Developer Tools → States**, search for `coffee_recipe_manager_recipe_status` — all attributes are listed there.
 
-**Option 2 — Dashboard card:**
-Add a Markdown card to any dashboard:
+**Option 2 — Markdown card:**
+The [dashboard card](#dashboard-card) shows the status, the current step and the brew statistics without any templates. To build your own view, add a Markdown card to any dashboard:
 ```yaml
 type: markdown
 content: |
@@ -379,9 +381,116 @@ conditions:
          .total_seconds() > 1800 }}
 ```
 
+## Dashboard card
+
+The integration ships its own Lovelace card: pick a recipe, brew it, follow the steps and edit recipes without leaving the dashboard.
+
+### Installing the card
+
+There is nothing to install separately. The card's JavaScript file is part of the integration; once the integration is added, Home Assistant serves the file and loads it into the frontend by itself.
+
+- No Lovelace resource has to be added. The card is loaded as a frontend module, not as a dashboard resource, so dashboards in YAML mode need nothing under `resources:` either.
+- After you update the integration and restart Home Assistant, reload the browser tab or restart the companion app: a page that was open before the restart still runs the old card. A cache clear is normally not needed, because the file's address carries the integration version and the file is served without long-lived cache headers. If the old card is still shown, clear the browser or app cache. The browser console shows the version of the loaded card in a `COFFEE-RECIPE-CARD` line.
+- If the card does not appear in the card picker right after you add the integration, reload the page.
+- If the card cannot be registered (for example its file is missing), an error is written to the Home Assistant log and the rest of the integration works as before.
+
+### Adding the card
+
+In the dashboard editor choose **Add card** and search for **Coffee Recipe Card**. Its visual editor offers every option listed below. In YAML:
+
+```yaml
+type: custom:coffee-recipe-card
+```
+
+All options are optional. The card has no entity options: it finds the integration's entities by itself, also after you rename them. It reads the **Recipe status** sensor and the **Select Recipe** entity, so keep both enabled.
+
+A card with every option set:
+
+```yaml
+type: custom:coffee-recipe-card
+layout: barista
+title: Kitchen coffee
+sort: name
+show_recipes_tab: false
+confirm_brew: true
+accent_color: theme
+```
+
+### Card options
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `layout` | string | `list` | `compact`, `list` or `barista`, see [Layouts](#layouts). Any other value shows a configuration error. |
+| `title` | string | empty | Title in the header of the list and barista layouts. Empty: "Coffee" ("Кава" in Ukrainian). The compact layout has no header. |
+| `sort` | string | `most_brewed` | Order of the recipes: `most_brewed` (most brewed first), `name` (by name) or `file` (as in the recipes file). Any other value shows a configuration error. |
+| `show_recipes_tab` | boolean | `true` | Show the **Recipes** tab for creating and editing recipes (in the compact layout: the pencil button). Only `false` hides it. |
+| `confirm_brew` | boolean | `false` | Ask "Brew …?" before a recipe is started. Only `true` turns it on. |
+| `accent_color` | string | empty | Empty: coffee copper. `theme`: the theme's primary colour. Or any CSS colour, for example `#7b5e57`. A value the browser does not accept as a colour is ignored. |
+
+### Layouts
+
+- **`compact`** — one row: the selected recipe with its steps, a pencil button for the recipes and one round **Brew** button. Tap the recipe name to open the list of recipes and pick another one. While a recipe runs, a segmented progress bar appears under the row. It fits a phone dashboard or a column next to other cards.
+- **`list`** (default) — a header with the status, the **Brew** / **Recipes** tabs and every recipe in a row of its own: name, steps, how often it was brewed (`12×`) and its own brew button. A running, paused or failed recipe is shown on top, with the list of its steps while it is in progress. The footer shows the last brewed recipe and the total number of brews. It fits a handful of recipes you want to start with one tap.
+- **`barista`** — a large progress ring with one segment per step, the status, the selected recipe with its steps and a big **Brew** button; below it one tile per recipe (name, number of steps, brew count) to select another recipe, and the same footer. It fits a wall tablet or a dashboard view of its own. In a sections dashboard this layout always takes the full section width.
+
+Steps are written as `LatteMacchiato → Hotmilk ×2`: `×2` after a drink is a double portion, after a switch it is the number of runs, and `+` joins a drink with the switches of the same step. Switch and fault sensor names are shown without the words they all start with (`Coffee Machine Milkfrothing` → `Milkfrothing`).
+
+### What the card shows
+
+| Card shows | When | Details |
+|------------|------|---------|
+| **Ready** | Nothing is running | The brew buttons are active. |
+| **Brewing** | Status `running` | `Step 2 of 3 · Americano · 1:25`: the step, the drink or switch that runs right now and the time since the recipe started. The time keeps counting through a fault pause; a card opened in the middle of a run counts from the last status change instead. The progress bar, step list or ring marks the finished and the current step. The brew button turns into **Stop**, which calls `abort_recipe`; every other brew button is disabled, so stop the recipe first to start another one. |
+| **Paused** | Status `waiting_fault_clear` | `Paused at step 2: Water empty. Continues when it clears`, with the names of the fault sensors that are on. **Stop** stays available. |
+| **Error** | Status `error` | The failure reason from the `error` attribute. Brewing from the card is disabled until you press **Dismiss** (the ✕ button "Dismiss error" in the compact and list layouts). It calls `abort_recipe`, which sets the status back to `idle`. |
+| **Done** | For 10 minutes after a recipe completed | `Done · 3 min ago` in green, then the card goes back to Ready. The compact and barista layouts show it only while the completed recipe is the selected one. The next brew can be started at once. |
+| **Offline** | The drink select or the start switch is `unavailable` or missing | "Machine offline"; the brew buttons are disabled. Offline is shown instead of Done; a recipe that is running, paused or failed keeps its own state. |
+
+Notices appear under the header when something needs attention:
+
+- **A fault sensor is on while nothing is paused** — `The machine reports: Water empty`. Brewing is not blocked: a recipe started now pauses until the fault clears (see [Fault Handling](#fault-handling)).
+- **Recipes-file problem** — `The recipes file cannot be read. …` with the reason and "Recipes cannot be saved or deleted until the file is fixed and reloaded." The recipes loaded before the error can still be brewed; **Save recipe** and **Delete** are disabled. Recipes that are individually invalid are listed at the top of the Recipes tab with their key and the reason, the same as under **Settings → Repairs** (see [Recipes via YAML](#recipes-via-yaml)).
+- **A refused action** — `That did not work: …` with the error of the integration, for example when a recipe cannot be deleted.
+- **No data** — "The Coffee Recipe Manager integration is not set up…" when the integration has no loaded entry, or "No data from Coffee Recipe Manager … Trying again…" while the card cannot reach the integration; it keeps trying by itself. A reload of the integration (for example after saving **Machine settings**) does not show this: the card keeps the last data for up to 8 seconds until the fresh data arrives, and an open recipe form is left as it is.
+
+### Recipes tab
+
+The **Recipes** tab (the pencil button in the compact layout) lists the recipes with three buttons each: **Edit**, **Make a copy** and **Delete**. **New recipe** opens an empty form.
+
+- The form has the name, an optional description and the steps. The description can have several lines; a multi-line description written in the YAML file is shown as it is and, if you do not change it, saved back exactly as it was. Each step has a drink (from **Available drinks**, or from the machine's current list when none are configured; or "— no drink —"), **Double** (shown only when a double switch is configured and a drink is chosen), one counter per auxiliary switch (0–10 runs) and a time limit in seconds (10–3600, default 300). Steps can be added, removed and moved up or down. Switches a step already uses that are not in the **Auxiliary switches** list get a counter too.
+- Nothing is written until you press **Save recipe**. Delete asks first ("Delete …? This cannot be undone.").
+- The card writes to the same recipes file as the options flow and the services, with the same [validation rules](#validation-rules) and the same protection of the file (hand edits are read first, an unreadable file is never overwritten). If **Available drinks** are configured, a drink outside that list is refused, as in the `add_recipe` service. Steps are saved in the `switch_counts` format.
+- Editing keeps the recipe key, also when you rename the recipe, so automations and brew counts stay intact.
+- A new recipe (also a copy) gets its key from the name, as in **Manage recipes**. If that key already exists, the recipe is refused instead of overwriting the existing one; this includes a key that belongs to an invalid recipe kept in the YAML file. The card also refuses a new recipe whose name is already taken. Choose another name, or edit the existing recipe.
+- Every user who can open the dashboard can use the tab, administrator or not, like the `add_recipe` and `delete_recipe` services.
+
+Set `show_recipes_tab: false` for a brew-only card. It hides the editor on that card only; it is not an access restriction.
+
+### Selected recipe
+
+The compact and barista layouts work with one selected recipe. It is the integration's **Select Recipe** entity (`select.coffee_recipe_manager_select_recipe`): picking a recipe in the card changes the entity, and a change made on the device page, in another dashboard or by an automation shows up in the card. **Brew Selected Recipe** on the device page therefore brews the recipe the card shows.
+
+The list layout has a brew button per recipe and neither uses nor changes the selection. If the Select Recipe entity is disabled or unavailable, the card remembers the choice only for itself, until the page is reloaded.
+
+### Language and theming
+
+- The card's texts are in English and Ukrainian and follow the language of your Home Assistant profile; other languages fall back to English. Failure reasons and the errors of a refused save come from the integration, in the language of the Home Assistant instance.
+- The card uses the colours of the active theme and follows light and dark mode. The accent is a coffee copper unless `accent_color` says otherwise: `theme` takes the theme's primary colour, any CSS colour sets your own. The text on accent-coloured buttons switches between dark and light to stay readable.
+
+### For developers
+
+The card is one plain JavaScript file without a build step (`custom_components/coffee_recipe_manager/frontend/coffee-recipe-card.js`). It gets its data through two websocket commands, `coffee_recipe_manager/subscribe_card_data` and `coffee_recipe_manager/save_recipe`. They exist for the card and may change between releases; use the [services](#services) in automations and scripts.
+
+`dev/card-harness.html` in the repository runs the three layouts against a simulated Home Assistant and machine, without a real instance. Serve the repository root and open the page:
+
+```bash
+python -m http.server 8765
+# http://localhost:8765/dev/card-harness.html
+```
+
 ## Dashboard Quick-Access
 
-Want to open the recipe editor without leaving your dashboard?
+The card's [Recipes tab](#recipes-tab) edits recipes on the dashboard itself. To open the integration's own recipe editor from a dashboard instead:
 
 ### Option A — Edit Recipes button (built-in)
 

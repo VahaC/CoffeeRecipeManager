@@ -80,15 +80,11 @@ class _Fault(NamedTuple):
 class RecipeExecutor:
     """Executes coffee recipes step by step with fault monitoring."""
 
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        config: dict,
-        on_state_change: Callable | None = None,
-    ) -> None:
+    def __init__(self, hass: HomeAssistant, config: dict) -> None:
         self.hass = hass
         self.config = config
-        self.on_state_change = on_state_change
+        # Called (in the event loop) after every state change; see async_add_listener.
+        self._listeners: list[Callable[[], None]] = []
 
         self._status = EXECUTOR_IDLE
         self._current_recipe: str | None = None
@@ -124,6 +120,16 @@ class RecipeExecutor:
         return self._current_recipe
 
     @property
+    def current_recipe_key(self) -> str | None:
+        """Key of the recipe that is running or paused on a fault; None otherwise.
+
+        It is the key the brew is counted under (the name when brew() got no key).
+        """
+        if self._status in (EXECUTOR_RUNNING, EXECUTOR_WAITING_FAULT_CLEAR):
+            return self._current_recipe_key
+        return None
+
+    @property
     def current_step(self) -> int:
         return self._current_step
 
@@ -151,6 +157,35 @@ class RecipeExecutor:
     def brew_count(self) -> dict[str, int]:
         """Completed brews per recipe key."""
         return dict(self._brew_count)
+
+    # ------------------------------------------------------------------
+    # State listeners
+    # ------------------------------------------------------------------
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call *listener* (in the event loop) after every state change.
+
+        A state change is a new status or step, a completed brew (brew counts)
+        or re-keyed brew counts. Returns a function that removes the listener.
+        """
+        self._listeners.append(listener)
+
+        @callback
+        def _remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _remove
+
+    @callback
+    def async_notify_listeners(self) -> None:
+        """Call every state listener; a failing one does not stop the others."""
+        for listener in list(self._listeners):
+            try:
+                listener()
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Error in executor state listener")
 
     # ------------------------------------------------------------------
     # Initialization (persistent storage)
@@ -197,6 +232,7 @@ class RecipeExecutor:
         self._brew_count_by_name = False
         _LOGGER.info("Brew counts are now stored by recipe key: %s", migrated)
         self.hass.async_create_task(self._save_stats())
+        self.async_notify_listeners()
 
     # ------------------------------------------------------------------
     # Public control
@@ -1262,8 +1298,7 @@ class RecipeExecutor:
 
     def _set_status(self, status: str) -> None:
         self._status = status
-        if self.on_state_change:
-            self.on_state_change()
+        self.async_notify_listeners()
 
     def _get_drink_options(self, drink_entity: str) -> list[str]:
         """Return the list of valid options from the select entity."""

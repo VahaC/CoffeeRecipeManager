@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +18,7 @@ from .const import (
     ATTR_ERROR,
     ATTR_LAST_COMPLETED_AT,
     ATTR_LAST_RECIPE,
+    ATTR_RECIPE_KEY,
     ATTR_RECIPE_NAME,
     ATTR_TOTAL_STEPS,
     DOMAIN,
@@ -35,52 +35,6 @@ from .storage import RecipeStorage
 _LOGGER = logging.getLogger(__name__)
 
 ATTR_RECIPE = "recipe"
-
-
-class _ExecutorStateDispatcher:
-    """Fan out the executor's single ``on_state_change`` slot to several sensors.
-
-    Installed in the slot while at least one sensor is registered; the slot is
-    reset to None when the last one goes away.
-    """
-
-    def __init__(self, executor: RecipeExecutor) -> None:
-        self._executor = executor
-        self._callbacks: list[Callable[[], None]] = []
-
-    def __call__(self) -> None:
-        for cb in list(self._callbacks):
-            cb()
-
-    def add(self, cb: Callable[[], None]) -> None:
-        self._callbacks.append(cb)
-        self._executor.on_state_change = self
-
-    def remove(self, cb: Callable[[], None]) -> bool:
-        """Unregister a callback; return True when none are left."""
-        if cb in self._callbacks:
-            self._callbacks.remove(cb)
-        if self._callbacks:
-            return False
-        if self._executor.on_state_change is self:
-            self._executor.on_state_change = None
-        return True
-
-
-_DISPATCHERS: dict[RecipeExecutor, _ExecutorStateDispatcher] = {}
-
-
-def _subscribe(executor: RecipeExecutor, cb: Callable[[], None]) -> None:
-    dispatcher = _DISPATCHERS.get(executor)
-    if dispatcher is None:
-        dispatcher = _DISPATCHERS[executor] = _ExecutorStateDispatcher(executor)
-    dispatcher.add(cb)
-
-
-def _unsubscribe(executor: RecipeExecutor, cb: Callable[[], None]) -> None:
-    dispatcher = _DISPATCHERS.get(executor)
-    if dispatcher is not None and dispatcher.remove(cb):
-        del _DISPATCHERS[executor]
 
 
 async def async_setup_entry(
@@ -108,14 +62,9 @@ class _ExecutorPushedSensor(CoffeeRecipeManagerEntity, SensorEntity):
         self._executor = executor
 
     async def async_added_to_hass(self) -> None:
-        """Start receiving executor state pushes."""
+        """Receive executor state pushes until the entity is removed."""
         await super().async_added_to_hass()
-        _subscribe(self._executor, self._push_update)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Detach from the executor."""
-        _unsubscribe(self._executor, self._push_update)
-        await super().async_will_remove_from_hass()
+        self.async_on_remove(self._executor.async_add_listener(self._push_update))
 
     @callback
     def _push_update(self) -> None:
@@ -154,6 +103,7 @@ class CoffeeRecipeStatusSensor(_ExecutorPushedSensor):
     def extra_state_attributes(self) -> dict:
         return {
             ATTR_RECIPE_NAME: self._executor.current_recipe,
+            ATTR_RECIPE_KEY: self._executor.current_recipe_key,
             ATTR_CURRENT_STEP: self._executor.current_step,
             ATTR_CURRENT_STEP_DRINK: self._executor.current_step_drink,
             ATTR_TOTAL_STEPS: self._executor.total_steps,
