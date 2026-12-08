@@ -21,17 +21,17 @@ It works with any machine that Home Assistant exposes as a **drink select** enti
 - 🧩 Dashboard card — a Lovelace card ships with the integration and registers itself: brew, follow the steps and edit recipes on any dashboard, in a compact, list or barista layout
 - 📊 Brew statistics — **Last Brew** and **Total Brews** sensors, persistent count per recipe
 - ⏰ Blueprint for scheduled brewing
-- 🔧 HACS compatible (Home Assistant 2026.3+)
+- 🔧 In the default HACS / Marketplace catalog (Home Assistant 2026.3+)
 
 ## Installation
 
 ### Marketplace (Home Assistant 2026.11 and newer)
 
-Since Home Assistant 2026.11 the community store is built in as the **Marketplace** (Settings → Marketplace). Until Coffee Recipe Manager is in the Marketplace catalog, add it from its link:
+Since Home Assistant 2026.11 the community store is built in as the **Marketplace** (Settings → Marketplace). Coffee Recipe Manager is in its default catalog, so you can find it by name:
 
 [![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=VahaC&repository=CoffeeRecipeManager&category=integration)
 
-1. Click the button above, or go to **Settings** → **Marketplace**, select **Add from link** in the upper-right corner, enter `VahaC/CoffeeRecipeManager` (or the full GitHub URL) under **GitHub link** and select **Add**. If you are asked for the type, choose *Integration*. Adding a repository by link needs GitHub to be connected to the Marketplace (Settings → Devices & services → Marketplace → ⋮ → Reconfigure).
+1. Go to **Settings** → **Marketplace**, search for **Coffee Recipe Manager** and open it, or click the button above.
 2. On the repository page select **Install**, check the version and select **Install** again.
 3. Restart Home Assistant if a repair under **Settings** → **System** → **Repairs** asks for it.
 4. Start the setup:
@@ -42,7 +42,15 @@ Since Home Assistant 2026.11 the community store is built in as the **Marketplac
 
 The dashboard card is part of the integration and registers itself; there is nothing to install for it separately.
 
-> **Home Assistant 2026.10 or older:** use HACS → ⋮ → *Custom repositories*, add `https://github.com/VahaC/CoffeeRecipeManager` with the type *Integration*, download **Coffee Recipe Manager** and restart Home Assistant ([open in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=VahaC&repository=CoffeeRecipeManager&category=integration)).
+**Not in the search results?** Add it from its link instead: in **Settings** → **Marketplace** select **Add from link** in the upper-right corner, enter `VahaC/CoffeeRecipeManager` (or the full GitHub URL) under **GitHub link** and select **Add**. If you are asked for the type, choose *Integration*. Adding a repository by link needs GitHub to be connected to the Marketplace (Settings → Devices & services → Marketplace → ⋮ → Reconfigure). Then continue from step 2.
+
+### HACS (Home Assistant 2026.10 and older)
+
+1. Open **HACS**, search for **Coffee Recipe Manager** and open it ([open in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=VahaC&repository=CoffeeRecipeManager&category=integration)).
+2. Select **Download**, then restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration** and search for **Coffee Recipe Manager**.
+
+**Not in the search results?** Add it as a custom repository: HACS → ⋮ → *Custom repositories*, enter `https://github.com/VahaC/CoffeeRecipeManager` with the type *Integration*, then continue from step 1.
 
 ## Setup
 
