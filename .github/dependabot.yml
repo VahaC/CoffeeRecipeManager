@@ -11,3 +11,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Has to match the version Home Assistant core pins: bump it by hand together with
+      # pytest-homeassistant-custom-component.
+      - dependency-name: habluetooth
