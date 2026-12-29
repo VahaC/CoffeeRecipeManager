@@ -3,4 +3,4 @@
 # core pins (package_constraints.txt): bump it together with pytest-homeassistant-custom-component.
 habluetooth==7.1.2
 pytest-homeassistant-custom-component==0.13.375
-ruff==0.17.6
+ruff==0.17.8
